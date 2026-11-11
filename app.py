@@ -5,10 +5,12 @@ Run with:  streamlit run app.py
 
 import streamlit as st
 
+import wardrobe
 import weather
 
 METRIC_LABEL = "Metric (°C, km/h)"
 IMPERIAL_LABEL = "Imperial (°F, mph)"
+GRID_COLUMNS = 3
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -19,6 +21,24 @@ def find_locations(place: str) -> list[weather.Location]:
 @st.cache_data(ttl=900, show_spinner=False)
 def load_forecast(latitude: float, longitude: float) -> dict:
     return weather.fetch_forecast(latitude, longitude)
+
+
+def recall(key: str) -> str:
+    """Read a saved preference. Preferences are a convenience, so a database
+    problem here falls back to the default; the Wardrobe tab reports the real error."""
+    try:
+        return wardrobe.get_setting(key)
+    except wardrobe.WardrobeError:
+        return ""
+
+
+def remember(key: str, value: str) -> None:
+    """Save a preference if it changed. See recall() for why errors are not shown here."""
+    try:
+        if wardrobe.get_setting(key) != value:
+            wardrobe.set_setting(key, value)
+    except wardrobe.WardrobeError:
+        pass
 
 
 def show_forecast(location: weather.Location, forecast: weather.DayForecast, units: weather.Units) -> None:
@@ -59,29 +79,43 @@ def show_forecast(location: weather.Location, forecast: weather.DayForecast, uni
         )
 
 
-def main() -> None:
-    st.set_page_config(page_title="Weather Wardrobe", layout="centered")
-    st.title("Weather Wardrobe")
-    st.caption("The whole day's weather, split into the parts of the day you dress for.")
+def forecast_tab() -> None:
+    # Saved preferences are read once per browser session. Widget defaults must stay
+    # the same between reruns, or Streamlit would treat them as new widgets.
+    saved = st.session_state.setdefault(
+        "saved", {key: recall(key) for key in ("city", "imperial", "location")}
+    )
 
     with st.sidebar:
-        place = st.text_input("City", placeholder="For example: Chicago", max_chars=weather.MAX_PLACE_LENGTH)
-        units = weather.Units(imperial=st.radio("Units", [METRIC_LABEL, IMPERIAL_LABEL]) == IMPERIAL_LABEL)
+        place = st.text_input(
+            "City",
+            value=saved["city"],
+            placeholder="For example: Chicago",
+            max_chars=weather.MAX_PLACE_LENGTH,
+        ).strip()
+        unit_choice = st.radio("Units", [METRIC_LABEL, IMPERIAL_LABEL], index=int(saved["imperial"] == "1"))
+        units = weather.Units(imperial=unit_choice == IMPERIAL_LABEL)
+        remember("imperial", "1" if units.imperial else "0")
         day_choice = st.radio("Day", ["Today", "Tomorrow"], horizontal=True)
 
-    if not place.strip():
+    if not place:
         st.info("Enter a city in the sidebar to see the forecast.")
         return
 
     try:
         with st.spinner("Fetching the forecast..."):
-            matches = find_locations(place.strip())
+            matches = find_locations(place)
             if not matches:
-                st.warning(f'No place found called "{place.strip()}". Check the spelling or try a bigger city nearby.')
+                st.warning(f'No place found called "{place}". Check the spelling or try a bigger city nearby.')
                 return
             location = matches[0]
             if len(matches) > 1:
-                location = st.sidebar.selectbox("Which one?", matches, format_func=lambda match: match.label)
+                saved_index = next((i for i, match in enumerate(matches) if match.label == saved["location"]), 0)
+                location = st.sidebar.selectbox(
+                    "Which one?", matches, index=saved_index, format_func=lambda match: match.label
+                )
+            remember("city", place)
+            remember("location", location.label)
 
             payload = load_forecast(location.latitude, location.longitude)
             days = weather.available_days(payload)
@@ -92,6 +126,104 @@ def main() -> None:
         return
 
     show_forecast(location, forecast, units)
+
+
+def add_item_form(expanded: bool) -> None:
+    # A new version number gives the form fresh, empty widgets after a successful add,
+    # while a failed add keeps what the user typed.
+    version = st.session_state.setdefault("add_form_version", 0)
+    with st.expander("Add an item", expanded=expanded):
+        with st.form(f"add_item_{version}"):
+            name = st.text_input(
+                "Name",
+                placeholder="For example: Navy rain jacket",
+                max_chars=wardrobe.MAX_NAME_LENGTH,
+                key=f"add_name_{version}",
+            )
+            category = st.selectbox(
+                "Category",
+                wardrobe.CATEGORIES,
+                help="Mid layer: sweaters, hoodies, cardigans. Outerwear: jackets and coats.",
+                key=f"add_category_{version}",
+            )
+            warmth = st.select_slider(
+                "Warmth",
+                options=list(wardrobe.WARMTH_LABELS),
+                value=3,
+                format_func=lambda rating: f"{rating}: {wardrobe.WARMTH_LABELS[rating]}",
+                key=f"add_warmth_{version}",
+            )
+            water_resistant = st.checkbox("Water resistant", key=f"add_water_{version}")
+            photo = st.file_uploader(
+                "Photo (optional, JPG or PNG)", type=["jpg", "jpeg", "png"], key=f"add_photo_{version}"
+            )
+            submitted = st.form_submit_button("Add to wardrobe", type="primary")
+
+        if submitted:
+            try:
+                wardrobe.add_item(name, category, warmth, water_resistant, photo.getvalue() if photo else None)
+            except wardrobe.WardrobeError as error:
+                st.error(str(error))
+            else:
+                st.session_state.add_form_version = version + 1
+                st.session_state.flash = f'Added "{name.strip()}" to your wardrobe.'
+                st.rerun()
+
+
+def show_item(item: wardrobe.Item) -> None:
+    picture = wardrobe.image_file(item)
+    if picture:
+        st.image(str(picture), width="stretch")
+    st.markdown(f"**{item.name}**")
+    details = f"{item.category}, {item.warmth_label.lower()} ({item.warmth_rating}/5)"
+    st.caption(details + (", water resistant" if item.water_resistant else ""))
+
+    with st.popover("Delete"):
+        st.write(f'Delete "{item.name}"? This cannot be undone.')
+        if st.button("Yes, delete", key=f"delete_{item.id}", type="primary"):
+            try:
+                wardrobe.delete_item(item.id)
+            except wardrobe.WardrobeError as error:
+                st.error(str(error))
+            else:
+                st.session_state.flash = f'Deleted "{item.name}".'
+                st.rerun()
+
+
+def wardrobe_tab() -> None:
+    message = st.session_state.pop("flash", None)
+    if message:
+        st.success(message)
+
+    try:
+        items = wardrobe.list_items()
+    except wardrobe.WardrobeError as error:
+        st.error(str(error))
+        return
+
+    add_item_form(expanded=not items)
+
+    if not items:
+        st.info("Your wardrobe is empty. Add your first item above.")
+        return
+
+    st.subheader(f"{len(items)} item{'s' if len(items) != 1 else ''}")
+    columns = st.columns(GRID_COLUMNS)
+    for index, item in enumerate(items):
+        with columns[index % GRID_COLUMNS].container(border=True):
+            show_item(item)
+
+
+def main() -> None:
+    st.set_page_config(page_title="Weather Wardrobe", layout="centered")
+    st.title("Weather Wardrobe")
+    st.caption("The whole day's weather, split into the parts of the day you dress for.")
+
+    forecast, clothes = st.tabs(["Forecast", "Wardrobe"])
+    with forecast:
+        forecast_tab()
+    with clothes:
+        wardrobe_tab()
 
 
 main()

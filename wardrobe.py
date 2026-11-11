@@ -1,0 +1,202 @@
+"""Local wardrobe storage: a SQLite database plus a folder of photos.
+
+Everything lives in the data folder next to this file and never leaves the PC.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+DB_NAME = "wardrobe.db"
+IMAGES_FOLDER = "images"
+
+# Fixed vocabularies keep the data consistent for the AI in later milestones.
+CATEGORIES = ("Top", "Mid layer", "Outerwear", "Bottom", "Dress", "Footwear", "Accessory")
+WARMTH_LABELS = {1: "Very light", 2: "Light", 3: "Medium", 4: "Warm", 5: "Very warm"}
+
+MAX_NAME_LENGTH = 80
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+# Photos are identified by their first bytes, never by the file name the user gave.
+IMAGE_SIGNATURES = {b"\xff\xd8\xff": ".jpg", b"\x89PNG\r\n\x1a\n": ".png"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS clothing_items (
+    id              INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL,
+    category        TEXT NOT NULL,
+    warmth_rating   INTEGER NOT NULL CHECK (warmth_rating BETWEEN 1 AND 5),
+    water_resistant INTEGER NOT NULL DEFAULT 0 CHECK (water_resistant IN (0, 1)),
+    image_path      TEXT,
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+class WardrobeError(Exception):
+    """A problem the user can be told about (bad input, bad photo, database trouble)."""
+
+
+@dataclass(frozen=True)
+class Item:
+    id: int
+    name: str
+    category: str
+    warmth_rating: int
+    water_resistant: bool
+    image_path: str | None  # relative to DATA_DIR, so the data folder can be moved
+    created_at: str
+
+    @property
+    def warmth_label(self) -> str:
+        return WARMTH_LABELS.get(self.warmth_rating, "Unknown")
+
+
+@contextmanager
+def _connect():
+    """Open the database, creating it on first use. Commits on success, rolls back on error."""
+    connection = None
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(DATA_DIR / DB_NAME)
+        connection.row_factory = sqlite3.Row
+        connection.executescript(SCHEMA)
+        with connection:
+            yield connection
+    except (sqlite3.Error, OSError) as exc:
+        raise WardrobeError(f"The wardrobe database could not be used: {exc}") from exc
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _image_extension(data: bytes) -> str:
+    if len(data) > MAX_IMAGE_BYTES:
+        raise WardrobeError(f"Photos are limited to {MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
+    for signature, extension in IMAGE_SIGNATURES.items():
+        if data.startswith(signature):
+            return extension
+    raise WardrobeError("That file is not a JPG or PNG image.")
+
+
+def _save_image(data: bytes) -> str:
+    extension = _image_extension(data)
+    relative = f"{IMAGES_FOLDER}/{uuid.uuid4().hex}{extension}"
+    try:
+        (DATA_DIR / IMAGES_FOLDER).mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / relative).write_bytes(data)
+    except OSError as exc:
+        raise WardrobeError(f"The photo could not be saved: {exc}") from exc
+    return relative
+
+
+def _resolve_image(relative: str | None) -> Path | None:
+    """Absolute path of a stored photo, or None if it is not inside the images folder."""
+    if not relative:
+        return None
+    images_dir = (DATA_DIR / IMAGES_FOLDER).resolve()
+    path = (DATA_DIR / relative).resolve()
+    return path if path.parent == images_dir else None
+
+
+def _remove_image(relative: str | None) -> None:
+    path = _resolve_image(relative)
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass  # a leftover photo file is harmless; the item itself is already gone
+
+
+def image_file(item: Item) -> Path | None:
+    """The item's photo on disk, or None if it has no photo or the file is missing."""
+    path = _resolve_image(item.image_path)
+    return path if path is not None and path.is_file() else None
+
+
+def add_item(
+    name: str,
+    category: str,
+    warmth_rating: int,
+    water_resistant: bool,
+    image_bytes: bytes | None = None,
+) -> int:
+    """Validate and store a clothing item. Returns the new item's id."""
+    name = name.strip()
+    if not name:
+        raise WardrobeError("Give the item a name.")
+    if len(name) > MAX_NAME_LENGTH:
+        raise WardrobeError(f"Names are limited to {MAX_NAME_LENGTH} characters.")
+    if category not in CATEGORIES:
+        raise WardrobeError("Pick a category from the list.")
+    if isinstance(warmth_rating, bool) or not isinstance(warmth_rating, int) or warmth_rating not in WARMTH_LABELS:
+        raise WardrobeError("Warmth must be a whole number from 1 to 5.")
+
+    image_path = _save_image(image_bytes) if image_bytes else None
+    try:
+        with _connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO clothing_items (name, category, warmth_rating, water_resistant, image_path) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (name, category, warmth_rating, int(bool(water_resistant)), image_path),
+            )
+            return cursor.lastrowid
+    except WardrobeError:
+        _remove_image(image_path)  # do not leave an orphan photo behind
+        raise
+
+
+def list_items() -> list[Item]:
+    """All items, grouped by category in CATEGORIES order, then by name."""
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT id, name, category, warmth_rating, water_resistant, image_path, created_at FROM clothing_items"
+        ).fetchall()
+    items = [
+        Item(
+            id=row["id"],
+            name=row["name"],
+            category=row["category"],
+            warmth_rating=row["warmth_rating"],
+            water_resistant=bool(row["water_resistant"]),
+            image_path=row["image_path"],
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
+    order = {category: index for index, category in enumerate(CATEGORIES)}
+    return sorted(items, key=lambda item: (order.get(item.category, len(order)), item.name.lower(), item.id))
+
+
+def delete_item(item_id: int) -> bool:
+    """Delete an item and its photo. Returns False if the item did not exist."""
+    with _connect() as connection:
+        row = connection.execute("SELECT image_path FROM clothing_items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            return False
+        connection.execute("DELETE FROM clothing_items WHERE id = ?", (item_id,))
+    _remove_image(row["image_path"])
+    return True
+
+
+def get_setting(key: str, default: str = "") -> str:
+    with _connect() as connection:
+        row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )

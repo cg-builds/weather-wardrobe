@@ -1,0 +1,154 @@
+"""Unit tests for wardrobe.py. Each test gets its own temporary data folder."""
+
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import wardrobe  # noqa: E402
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"fake image body"
+JPG = b"\xff\xd8\xff\xe0" + b"fake image body"
+
+
+class WardrobeTestCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.data_dir = Path(folder.name) / "data"
+        patcher = mock.patch.object(wardrobe, "DATA_DIR", self.data_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def stored_images(self):
+        folder = self.data_dir / wardrobe.IMAGES_FOLDER
+        return sorted(folder.iterdir()) if folder.exists() else []
+
+
+class ItemTests(WardrobeTestCase):
+    def test_add_then_list_round_trip(self):
+        item_id = wardrobe.add_item("  Navy rain jacket ", "Outerwear", 3, True)
+        (item,) = wardrobe.list_items()
+        self.assertEqual(item.id, item_id)
+        self.assertEqual((item.name, item.category, item.warmth_rating), ("Navy rain jacket", "Outerwear", 3))
+        self.assertIs(item.water_resistant, True)
+        self.assertIsNone(item.image_path)
+        self.assertEqual(item.warmth_label, "Medium")
+        self.assertTrue(item.created_at)
+
+    def test_list_is_grouped_by_category_then_name(self):
+        wardrobe.add_item("Wool socks", "Accessory", 4, False)
+        wardrobe.add_item("white tee", "Top", 1, False)
+        wardrobe.add_item("Parka", "Outerwear", 5, True)
+        wardrobe.add_item("Black tee", "Top", 1, False)
+        self.assertEqual([i.name for i in wardrobe.list_items()], ["Black tee", "white tee", "Parka", "Wool socks"])
+
+    def test_empty_wardrobe_lists_nothing(self):
+        self.assertEqual(wardrobe.list_items(), [])
+
+    def test_invalid_input_is_rejected_and_nothing_is_stored(self):
+        bad_inputs = [
+            ("", "Top", 3),
+            ("   ", "Top", 3),
+            ("x" * 81, "Top", 3),
+            ("Tee", "Spacesuit", 3),
+            ("Tee", "Top", 0),
+            ("Tee", "Top", 6),
+            ("Tee", "Top", 2.5),
+            ("Tee", "Top", True),
+        ]
+        for name, category, warmth in bad_inputs:
+            with self.subTest(name=name[:10], category=category, warmth=warmth):
+                with self.assertRaises(wardrobe.WardrobeError):
+                    wardrobe.add_item(name, category, warmth, False)
+        self.assertEqual(wardrobe.list_items(), [])
+
+    def test_name_is_stored_as_data_not_sql(self):
+        name = "Robert'); DROP TABLE clothing_items;--"
+        wardrobe.add_item(name, "Top", 2, False)
+        self.assertEqual(wardrobe.list_items()[0].name, name)
+
+    def test_delete_removes_only_that_item(self):
+        keep = wardrobe.add_item("Keep", "Top", 2, False)
+        gone = wardrobe.add_item("Gone", "Top", 2, False)
+        self.assertTrue(wardrobe.delete_item(gone))
+        self.assertEqual([i.id for i in wardrobe.list_items()], [keep])
+
+    def test_delete_missing_item_returns_false(self):
+        self.assertFalse(wardrobe.delete_item(999))
+
+    def test_database_constraint_backs_up_the_python_validation(self):
+        wardrobe.list_items()  # creates the database
+        connection = sqlite3.connect(self.data_dir / wardrobe.DB_NAME)
+        self.addCleanup(connection.close)
+        with self.assertRaises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO clothing_items (name, category, warmth_rating) VALUES ('Tee', 'Top', 9)"
+            )
+
+
+class ImageTests(WardrobeTestCase):
+    def test_photo_is_saved_under_a_generated_name(self):
+        wardrobe.add_item("Tee", "Top", 1, False, PNG)
+        wardrobe.add_item("Jeans", "Bottom", 3, False, JPG)
+        jeans, tee = wardrobe.list_items()[1], wardrobe.list_items()[0]
+        self.assertTrue(tee.image_path.startswith("images/") and tee.image_path.endswith(".png"))
+        self.assertTrue(jeans.image_path.endswith(".jpg"))
+        self.assertEqual(wardrobe.image_file(tee).read_bytes(), PNG)
+        self.assertEqual(len(self.stored_images()), 2)
+
+    def test_non_image_is_rejected_and_nothing_is_stored(self):
+        with self.assertRaises(wardrobe.WardrobeError):
+            wardrobe.add_item("Tee", "Top", 1, False, b"MZ this is not an image")
+        self.assertEqual(wardrobe.list_items(), [])
+        self.assertEqual(self.stored_images(), [])
+
+    def test_oversized_photo_is_rejected(self):
+        with mock.patch.object(wardrobe, "MAX_IMAGE_BYTES", 10):
+            with self.assertRaises(wardrobe.WardrobeError):
+                wardrobe.add_item("Tee", "Top", 1, False, PNG)
+        self.assertEqual(self.stored_images(), [])
+
+    def test_delete_removes_the_photo_file(self):
+        item_id = wardrobe.add_item("Tee", "Top", 1, False, PNG)
+        self.assertEqual(len(self.stored_images()), 1)
+        wardrobe.delete_item(item_id)
+        self.assertEqual(self.stored_images(), [])
+
+    def test_photo_is_cleaned_up_if_the_database_insert_fails(self):
+        wardrobe.list_items()  # creates the database
+        with mock.patch.object(wardrobe, "DB_NAME", "missing_folder/wardrobe.db"):
+            with self.assertRaises(wardrobe.WardrobeError):
+                wardrobe.add_item("Tee", "Top", 1, False, PNG)
+        self.assertEqual(self.stored_images(), [])
+
+    def test_image_path_outside_the_images_folder_is_never_touched(self):
+        outside = self.data_dir.parent / "precious.txt"
+        self.data_dir.mkdir(parents=True)
+        outside.write_text("keep me")
+        item = wardrobe.Item(1, "Evil", "Top", 1, False, "../precious.txt", "")
+        self.assertIsNone(wardrobe.image_file(item))
+        wardrobe._remove_image("../precious.txt")
+        self.assertTrue(outside.exists())
+
+    def test_missing_photo_file_is_reported_as_no_photo(self):
+        wardrobe.add_item("Tee", "Top", 1, False, PNG)
+        self.stored_images()[0].unlink()
+        self.assertIsNone(wardrobe.image_file(wardrobe.list_items()[0]))
+
+
+class SettingsTests(WardrobeTestCase):
+    def test_default_then_set_then_overwrite(self):
+        self.assertEqual(wardrobe.get_setting("city"), "")
+        self.assertEqual(wardrobe.get_setting("city", "Nowhere"), "Nowhere")
+        wardrobe.set_setting("city", "Chicago")
+        wardrobe.set_setting("city", "Paris")
+        self.assertEqual(wardrobe.get_setting("city"), "Paris")
+
+
+if __name__ == "__main__":
+    unittest.main()
