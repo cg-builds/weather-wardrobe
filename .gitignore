@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.pyc
+# Local user data (added in later milestones)
+data/
