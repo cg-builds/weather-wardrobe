@@ -1,3 +1,7 @@
 # Privacy: do not send Streamlit usage statistics anywhere.
 [browser]
 gatherUsageStats = false
+
+# Photo uploads are capped at 10 MB, matching the limit in wardrobe.py.
+[server]
+maxUploadSize = 10

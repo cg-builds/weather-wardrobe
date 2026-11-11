@@ -5,6 +5,8 @@ Run with:  streamlit run app.py
 
 import streamlit as st
 
+import ollama_client
+import tagger
 import wardrobe
 import weather
 
@@ -21,6 +23,19 @@ def find_locations(place: str) -> list[weather.Location]:
 @st.cache_data(ttl=900, show_spinner=False)
 def load_forecast(latitude: float, longitude: float) -> dict:
     return weather.fetch_forecast(latitude, longitude)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def installed_models() -> list[ollama_client.Model]:
+    return ollama_client.list_models()
+
+
+def saved_preferences() -> dict[str, str]:
+    """Saved preferences, read once per browser session. Widget defaults must stay
+    the same between reruns, or Streamlit would treat them as new widgets."""
+    return st.session_state.setdefault(
+        "saved", {key: recall(key) for key in ("city", "imperial", "location", "vision_model")}
+    )
 
 
 def recall(key: str) -> str:
@@ -80,11 +95,7 @@ def show_forecast(location: weather.Location, forecast: weather.DayForecast, uni
 
 
 def forecast_tab() -> None:
-    # Saved preferences are read once per browser session. Widget defaults must stay
-    # the same between reruns, or Streamlit would treat them as new widgets.
-    saved = st.session_state.setdefault(
-        "saved", {key: recall(key) for key in ("city", "imperial", "location")}
-    )
+    saved = saved_preferences()
 
     with st.sidebar:
         place = st.text_input(
@@ -128,11 +139,84 @@ def forecast_tab() -> None:
     show_forecast(location, forecast, units)
 
 
-def add_item_form(expanded: bool) -> None:
+def pick_vision_model() -> ollama_client.Model | None:
+    """Say which local model reads photos (or why auto-fill is off) and return it."""
+    by_hand = "You can still fill in the details by hand."
+    try:
+        models = [model for model in installed_models() if model.vision]
+    except ollama_client.OllamaError as error:
+        st.caption(f"Auto-fill from photo is off: {error} {by_hand}")
+        return None
+    if not models:
+        st.caption(
+            "Auto-fill from photo is off: Ollama has no vision model installed. "
+            f"Run `ollama pull llama3.2-vision` in a terminal to get one. {by_hand}"
+        )
+        return None
+    if len(models) == 1:
+        st.caption(f"Photos are read on this PC by {models[0].name}.")
+        return models[0]
+
+    names = [model.name for model in models]
+    saved_name = saved_preferences()["vision_model"]
+    choice = st.selectbox(
+        "Vision model for auto-fill",
+        names,
+        index=names.index(saved_name) if saved_name in names else 0,
+        help="Runs on this PC through Ollama. Smaller models answer faster.",
+    )
+    remember("vision_model", choice)
+    return models[names.index(choice)]
+
+
+def autofill_from_photo(photo, model: ollama_client.Model, version: int) -> None:
+    """Run the vision model once per uploaded photo and put its answer into the form fields.
+
+    Must be called before the form is drawn: Streamlit only accepts new field values
+    for widgets that have not been created yet in the current run.
+    """
+    if st.session_state.get("tagged_photo") != photo.file_id:
+        waiting = f"Reading the photo with {model.name}. The first photo can take a minute while the model loads."
+        with st.spinner(waiting):
+            try:
+                suggestion = tagger.suggest(photo.getvalue(), model)
+            except tagger.TaggingError as error:
+                st.session_state.tag_result = ("warning", str(error))
+            else:
+                st.session_state[f"add_name_{version}"] = suggestion.name
+                st.session_state[f"add_category_{version}"] = suggestion.category
+                st.session_state[f"add_warmth_{version}"] = suggestion.warmth_rating
+                st.session_state[f"add_water_{version}"] = suggestion.water_resistant
+                st.session_state[f"add_suitability_{version}"] = suggestion.weather_suitability
+                st.session_state.tag_result = (
+                    "success",
+                    "Filled in from the photo. Check the details below, then add the item.",
+                )
+        st.session_state.tagged_photo = photo.file_id
+
+    kind, message = st.session_state.tag_result
+    (st.success if kind == "success" else st.warning)(message)
+    if st.button("Read the photo again"):
+        del st.session_state["tagged_photo"]
+        st.rerun()
+
+
+def add_item_form(start_open: bool) -> None:
     # A new version number gives the form fresh, empty widgets after a successful add,
     # while a failed add keeps what the user typed.
     version = st.session_state.setdefault("add_form_version", 0)
+    st.session_state.setdefault(f"add_warmth_{version}", 3)
+    # Decided once per session, so the section does not snap shut after the first item.
+    expanded = st.session_state.setdefault("add_form_open", start_open)
+
     with st.expander("Add an item", expanded=expanded):
+        model = pick_vision_model()
+        photo = st.file_uploader(
+            "Photo (optional, JPG or PNG)", type=["jpg", "jpeg", "png"], key=f"add_photo_{version}"
+        )
+        if photo and model:
+            autofill_from_photo(photo, model, version)
+
         with st.form(f"add_item_{version}"):
             name = st.text_input(
                 "Name",
@@ -149,23 +233,28 @@ def add_item_form(expanded: bool) -> None:
             warmth = st.select_slider(
                 "Warmth",
                 options=list(wardrobe.WARMTH_LABELS),
-                value=3,
                 format_func=lambda rating: f"{rating}: {wardrobe.WARMTH_LABELS[rating]}",
                 key=f"add_warmth_{version}",
             )
             water_resistant = st.checkbox("Water resistant", key=f"add_water_{version}")
-            photo = st.file_uploader(
-                "Photo (optional, JPG or PNG)", type=["jpg", "jpeg", "png"], key=f"add_photo_{version}"
+            suitability = st.text_input(
+                "Weather suitability (optional)",
+                placeholder="For example: Cool, wet and windy days",
+                max_chars=wardrobe.MAX_SUITABILITY_LENGTH,
+                key=f"add_suitability_{version}",
             )
             submitted = st.form_submit_button("Add to wardrobe", type="primary")
 
         if submitted:
             try:
-                wardrobe.add_item(name, category, warmth, water_resistant, photo.getvalue() if photo else None)
+                wardrobe.add_item(
+                    name, category, warmth, water_resistant, photo.getvalue() if photo else None, suitability
+                )
             except wardrobe.WardrobeError as error:
                 st.error(str(error))
             else:
                 st.session_state.add_form_version = version + 1
+                st.session_state.pop("tagged_photo", None)
                 st.session_state.flash = f'Added "{name.strip()}" to your wardrobe.'
                 st.rerun()
 
@@ -177,6 +266,8 @@ def show_item(item: wardrobe.Item) -> None:
     st.markdown(f"**{item.name}**")
     details = f"{item.category}, {item.warmth_label.lower()} ({item.warmth_rating}/5)"
     st.caption(details + (", water resistant" if item.water_resistant else ""))
+    if item.weather_suitability:
+        st.caption(f"Suits: {item.weather_suitability}")
 
     with st.popover("Delete"):
         st.write(f'Delete "{item.name}"? This cannot be undone.')
@@ -201,7 +292,7 @@ def wardrobe_tab() -> None:
         st.error(str(error))
         return
 
-    add_item_form(expanded=not items)
+    add_item_form(start_open=not items)
 
     if not items:
         st.info("Your wardrobe is empty. Add your first item above.")

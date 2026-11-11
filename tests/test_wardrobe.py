@@ -91,6 +91,40 @@ class ItemTests(WardrobeTestCase):
             )
 
 
+class WeatherSuitabilityTests(WardrobeTestCase):
+    def test_suitability_round_trip_and_default(self):
+        wardrobe.add_item("Parka", "Outerwear", 5, True, weather_suitability="  Freezing, snowy days ")
+        wardrobe.add_item("Tee", "Top", 1, False)
+        tee, parka = wardrobe.list_items()
+        self.assertEqual(parka.weather_suitability, "Freezing, snowy days")
+        self.assertEqual(tee.weather_suitability, "")
+
+    def test_overlong_suitability_is_rejected(self):
+        with self.assertRaises(wardrobe.WardrobeError):
+            wardrobe.add_item("Tee", "Top", 1, False, weather_suitability="x" * 201)
+        self.assertEqual(wardrobe.list_items(), [])
+
+    def test_database_from_before_the_column_existed_is_upgraded_in_place(self):
+        self.data_dir.mkdir(parents=True)
+        old = sqlite3.connect(self.data_dir / wardrobe.DB_NAME)
+        old.executescript(
+            """
+            CREATE TABLE clothing_items (
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+                warmth_rating INTEGER NOT NULL, water_resistant INTEGER NOT NULL DEFAULT 0,
+                image_path TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO clothing_items (name, category, warmth_rating) VALUES ('Old tee', 'Top', 2);
+            """
+        )
+        old.close()
+
+        (item,) = wardrobe.list_items()
+        self.assertEqual((item.name, item.weather_suitability), ("Old tee", ""))
+        wardrobe.add_item("New parka", "Outerwear", 5, True, weather_suitability="Snow")
+        self.assertEqual([i.weather_suitability for i in wardrobe.list_items()], ["", "Snow"])
+
+
 class ImageTests(WardrobeTestCase):
     def test_photo_is_saved_under_a_generated_name(self):
         wardrobe.add_item("Tee", "Top", 1, False, PNG)

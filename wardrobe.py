@@ -20,6 +20,7 @@ CATEGORIES = ("Top", "Mid layer", "Outerwear", "Bottom", "Dress", "Footwear", "A
 WARMTH_LABELS = {1: "Very light", 2: "Light", 3: "Medium", 4: "Warm", 5: "Very warm"}
 
 MAX_NAME_LENGTH = 80
+MAX_SUITABILITY_LENGTH = 200
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 # Photos are identified by their first bytes, never by the file name the user gave.
 IMAGE_SIGNATURES = {b"\xff\xd8\xff": ".jpg", b"\x89PNG\r\n\x1a\n": ".png"}
@@ -32,7 +33,8 @@ CREATE TABLE IF NOT EXISTS clothing_items (
     warmth_rating   INTEGER NOT NULL CHECK (warmth_rating BETWEEN 1 AND 5),
     water_resistant INTEGER NOT NULL DEFAULT 0 CHECK (water_resistant IN (0, 1)),
     image_path      TEXT,
-    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    weather_suitability TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -54,6 +56,7 @@ class Item:
     water_resistant: bool
     image_path: str | None  # relative to DATA_DIR, so the data folder can be moved
     created_at: str
+    weather_suitability: str = ""
 
     @property
     def warmth_label(self) -> str:
@@ -69,6 +72,10 @@ def _connect():
         connection = sqlite3.connect(DATA_DIR / DB_NAME)
         connection.row_factory = sqlite3.Row
         connection.executescript(SCHEMA)
+        # Upgrade databases created before the weather_suitability column existed.
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(clothing_items)")}
+        if "weather_suitability" not in columns:
+            connection.execute("ALTER TABLE clothing_items ADD COLUMN weather_suitability TEXT NOT NULL DEFAULT ''")
         with connection:
             yield connection
     except (sqlite3.Error, OSError) as exc:
@@ -85,6 +92,11 @@ def _image_extension(data: bytes) -> str:
         if data.startswith(signature):
             return extension
     raise WardrobeError("That file is not a JPG or PNG image.")
+
+
+def check_image(data: bytes) -> None:
+    """Raise WardrobeError unless the bytes are a JPG or PNG within the size limit."""
+    _image_extension(data)
 
 
 def _save_image(data: bytes) -> str:
@@ -128,9 +140,13 @@ def add_item(
     warmth_rating: int,
     water_resistant: bool,
     image_bytes: bytes | None = None,
+    weather_suitability: str = "",
 ) -> int:
     """Validate and store a clothing item. Returns the new item's id."""
     name = name.strip()
+    weather_suitability = weather_suitability.strip()
+    if len(weather_suitability) > MAX_SUITABILITY_LENGTH:
+        raise WardrobeError(f"Weather suitability is limited to {MAX_SUITABILITY_LENGTH} characters.")
     if not name:
         raise WardrobeError("Give the item a name.")
     if len(name) > MAX_NAME_LENGTH:
@@ -144,9 +160,10 @@ def add_item(
     try:
         with _connect() as connection:
             cursor = connection.execute(
-                "INSERT INTO clothing_items (name, category, warmth_rating, water_resistant, image_path) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (name, category, warmth_rating, int(bool(water_resistant)), image_path),
+                "INSERT INTO clothing_items "
+                "(name, category, warmth_rating, water_resistant, image_path, weather_suitability) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (name, category, warmth_rating, int(bool(water_resistant)), image_path, weather_suitability),
             )
             return cursor.lastrowid
     except WardrobeError:
@@ -158,7 +175,8 @@ def list_items() -> list[Item]:
     """All items, grouped by category in CATEGORIES order, then by name."""
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT id, name, category, warmth_rating, water_resistant, image_path, created_at FROM clothing_items"
+            "SELECT id, name, category, warmth_rating, water_resistant, image_path, created_at, "
+            "weather_suitability FROM clothing_items"
         ).fetchall()
     items = [
         Item(
@@ -169,6 +187,7 @@ def list_items() -> list[Item]:
             water_resistant=bool(row["water_resistant"]),
             image_path=row["image_path"],
             created_at=row["created_at"],
+            weather_suitability=row["weather_suitability"],
         )
         for row in rows
     ]
