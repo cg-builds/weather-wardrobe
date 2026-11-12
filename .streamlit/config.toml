@@ -2,6 +2,10 @@
 [browser]
 gatherUsageStats = false
 
-# Photo uploads are capped at 10 MB, matching the limit in wardrobe.py.
 [server]
+# Privacy: only this PC can open the app, not other devices on the network.
+address = "localhost"
+# Photo uploads are capped at 10 MB, matching the limit in wardrobe.py.
 maxUploadSize = 10
+# Do not ask for an email address in the terminal on first run.
+showEmailPrompt = false

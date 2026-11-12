@@ -96,8 +96,9 @@ class PromptTests(unittest.TestCase):
         self.assertNotIn("°C", prompt)
         self.assertIn("None. The weather is steady all day.", prompt)
 
-    def test_empty_wardrobe_is_stated(self):
-        self.assertIn("(the wardrobe is empty)", recommender.build_prompt(FORECAST, weather.Units(), [], []))
+    def test_empty_wardrobe_asks_for_generic_suggestions_only(self):
+        prompt = recommender.build_prompt(FORECAST, weather.Units(), [], [])
+        self.assertIn("the wardrobe is empty, so every piece must be a generic suggestion with item_id null", prompt)
 
     def test_schema_limits_periods_and_categories(self):
         piece_schema = recommender.build_schema(["Morning", "Evening"])["properties"]["outfit"]["items"]["properties"]
@@ -181,6 +182,23 @@ class ParseTests(unittest.TestCase):
     def test_model_warnings_win_when_present(self):
         self.assertEqual(len(parse(GOOD_ANSWER, alerts=["Computed alert."]).warnings), 1)
         self.assertNotIn("Computed alert.", parse(GOOD_ANSWER, alerts=["Computed alert."]).warnings)
+
+    def test_empty_wardrobe_gives_an_all_generic_outfit(self):
+        answer = dict(GOOD_ANSWER, outfit=[piece(None, "Any warm sweater", "Mid layer"), piece(7, "Made up", "Top")])
+        result = parse(answer, items=[])
+        self.assertEqual([p.name for p in result.pieces], ["Made up", "Any warm sweater"])
+        self.assertTrue(all(p.item is None for p in result.pieces))
+
+    def test_saved_copy_round_trips_through_the_same_checks(self):
+        original = parse(GOOD_ANSWER)
+        saved = json.loads(json.dumps(recommender.as_answer(original)))
+        self.assertEqual(parse(saved), original)
+
+    def test_saved_copy_of_a_deleted_item_is_no_longer_shown_as_owned(self):
+        saved = recommender.as_answer(parse(GOOD_ANSWER))
+        without_hoodie = [i for i in ITEMS if i.name != "Grey hoodie"]
+        hoodie = next(p for p in parse(saved, items=without_hoodie).pieces if p.name == "Grey hoodie")
+        self.assertIsNone(hoodie.item)
 
     def test_long_output_is_capped(self):
         answer = {

@@ -1,0 +1,299 @@
+"""App-level tests: run the real Streamlit script headlessly and check what the user would see.
+
+Uses Streamlit's own test harness. The weather service and Ollama are faked, and each
+test gets its own temporary data folder.
+"""
+
+import json
+import logging
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+import requests
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import wardrobe  # noqa: E402
+
+DAY = date(2026, 11, 11)
+TEXT_MODEL = {"words:1b": ["completion"]}
+OUTFIT = {
+    "summary": "Layer up for the cold morning.",
+    "outfit": [
+        {"item_id": 1, "name": "hoodie", "category": "Mid layer", "wear_when": ["Morning"], "reason": "Cold start."},
+        {"item_id": None, "name": "Any light waterproof jacket", "category": "Outerwear", "wear_when": ["Evening"], "reason": "Rain."},
+    ],
+    "warnings": ["Rain arrives in the evening."],
+}
+GENERIC_OUTFIT = {
+    "summary": "General advice for a cool day.",
+    "outfit": [
+        {"item_id": None, "name": "Any long sleeve top", "category": "Top", "wear_when": [], "reason": "Cool."},
+        {"item_id": None, "name": "Any long trousers", "category": "Bottom", "wear_when": [], "reason": "Cool."},
+    ],
+    "warnings": [],
+}
+
+
+def json_response(data, status=200):
+    fake = mock.Mock()
+    fake.status_code = status
+    fake.json.return_value = data
+    fake.raise_for_status.return_value = None
+    return fake
+
+
+def fake_weather(url, params=None, timeout=None):
+    if "geocoding" in url:
+        return json_response({"results": [{"name": "Testville", "admin1": "Region", "country": "Nowhere", "latitude": 1.0, "longitude": 2.0}]})
+    hours = range(24)
+    return json_response(
+        {
+            "hourly": {
+                "time": [f"{DAY.isoformat()}T{h:02d}:00" for h in hours],
+                "temperature_2m": [5.0 if h < 12 else 12.0 for h in hours],
+                "apparent_temperature": [3.0 if h < 12 else 11.0 for h in hours],
+                "precipitation_probability": [80 if h >= 17 else 0 for h in hours],
+                "precipitation": [1.0 if h >= 17 else 0.0 for h in hours],
+                "wind_speed_10m": [10.0] * 24,
+                "wind_gusts_10m": [20.0] * 24,
+                "weather_code": [61 if h >= 17 else 3 for h in hours],
+            }
+        }
+    )
+
+
+class FakeOllama:
+    """Stands in for requests.request as used by ollama_client."""
+
+    def __init__(self, models=None, answer=None, chat_error=None):
+        self.models = models if models is not None else TEXT_MODEL
+        self.answer = answer
+        self.chat_error = chat_error
+        self.chats = 0
+
+    def __call__(self, method, url, json=None, timeout=None):
+        if url.endswith("/api/tags"):
+            return json_response({"models": [{"name": name} for name in self.models]})
+        if url.endswith("/api/show"):
+            return json_response({"capabilities": self.models[json["model"]]})
+        self.chats += 1
+        if self.chat_error:
+            return json_response({"error": self.chat_error}, status=500)
+        return json_response({"message": {"content": globals()["json"].dumps(self.answer)}})
+
+
+class AppTestCase(unittest.TestCase):
+    def setUp(self):
+        # Clearing Streamlit's cache outside a running app logs harmless warnings on every
+        # test; silence warnings (errors still show) to keep the output readable.
+        logging.disable(logging.WARNING)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.start(mock.patch.object(wardrobe, "DATA_DIR", Path(folder.name) / "data"))
+        self.start(mock.patch("requests.get", side_effect=fake_weather))
+        st.cache_data.clear()
+        self.addCleanup(st.cache_data.clear)
+
+    def start(self, patcher):
+        started = patcher.start()
+        self.addCleanup(patcher.stop)
+        return started
+
+    def use_ollama(self, fake):
+        self.start(mock.patch("requests.request", side_effect=fake))
+        return fake
+
+    def ollama_is_down(self):
+        self.start(mock.patch("requests.request", side_effect=requests.ConnectionError("refused")))
+
+    def open_app(self, city="Testville"):
+        if city:
+            wardrobe.set_setting("city", city)
+        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        return app
+
+    def click(self, app, label):
+        (button,) = [b for b in app.button if b.label == label]
+        app = button.click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        return app
+
+    @staticmethod
+    def texts(elements):
+        return [str(element.value) for element in elements]
+
+    def shown(self, app):
+        """All visible body text, as one string."""
+        kinds = (app.markdown, app.caption, app.info, app.warning, app.error, app.success, app.subheader)
+        return "\n".join(text for kind in kinds for text in self.texts(kind))
+
+
+class StartupTests(AppTestCase):
+    def test_first_launch_with_nothing_saved_and_ollama_down(self):
+        self.ollama_is_down()
+        app = self.open_app(city="")
+        self.assertIn("Enter a city in the sidebar to see the forecast.", self.texts(app.info))
+        self.assertIn("Your wardrobe is empty. Add your first item above.", self.texts(app.info))
+
+    def test_forecast_is_shown_for_the_saved_city(self):
+        self.ollama_is_down()
+        app = self.open_app()
+        self.assertIn("Testville, Region, Nowhere", self.texts(app.subheader))
+        self.assertIn("What to wear", self.texts(app.subheader))
+        self.assertTrue(any("Rain likely in the evening" in text for text in self.texts(app.warning)))
+
+
+class WeatherFailureTests(AppTestCase):
+    def test_weather_service_down_shows_a_message_and_a_retry_button(self):
+        self.ollama_is_down()
+        self.start(mock.patch("requests.get", side_effect=requests.ConnectionError("no internet")))
+        app = self.open_app()
+        self.assertEqual(self.texts(app.error), ["Could not reach the weather service. Check your internet connection."])
+        self.assertIn("Try again", [b.label for b in app.button])
+        self.assertNotIn("What to wear", self.texts(app.subheader))
+
+    def test_retry_recovers_once_the_service_is_back(self):
+        self.ollama_is_down()
+        get = self.start(mock.patch("requests.get", side_effect=requests.ConnectionError("no internet")))
+        app = self.open_app()
+        get.side_effect = fake_weather
+        app = self.click(app, "Try again")
+        self.assertEqual(self.texts(app.error), [])
+        self.assertIn("Testville, Region, Nowhere", self.texts(app.subheader))
+
+    def test_unknown_city(self):
+        self.ollama_is_down()
+        self.start(mock.patch("requests.get", return_value=json_response({})))
+        app = self.open_app(city="Zzzz")
+        self.assertTrue(any('No place found called "Zzzz"' in text for text in self.texts(app.warning)))
+
+
+class OllamaFailureTests(AppTestCase):
+    def test_ollama_not_running_is_explained_in_both_tabs(self):
+        self.ollama_is_down()
+        app = self.open_app()
+        warnings = self.texts(app.warning)
+        self.assertIn("Outfit recommendations unavailable: Ollama is not running. Start the Ollama app and try again.", warnings)
+        self.assertIn(
+            "Auto-fill from photo unavailable: Ollama is not running. Start the Ollama app and try again. "
+            "You can still fill in the details by hand.",
+            warnings,
+        )
+        self.assertNotIn("Recommend an outfit", [b.label for b in app.button])
+        self.assertEqual([b.label for b in app.button].count("Check again"), 2)
+
+    def test_check_again_recovers_once_ollama_is_started(self):
+        request = self.start(mock.patch("requests.request", side_effect=requests.ConnectionError("refused")))
+        app = self.open_app()
+        request.side_effect = FakeOllama()
+        app = app.button(key="retry_text_model").click().run()
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+
+    def test_no_suitable_model_installed_tells_the_user_what_to_pull(self):
+        self.use_ollama(FakeOllama(models={"embed:1b": ["embedding"]}))
+        app = self.open_app()
+        infos = "\n".join(self.texts(app.info))
+        self.assertIn("Outfit recommendations unavailable: Ollama has no text model installed. Run `ollama pull llama3.2`", infos)
+        self.assertIn("Auto-fill from photo unavailable: Ollama has no vision model installed. Run `ollama pull llama3.2-vision`", infos)
+
+    def test_model_error_during_recommendation_is_shown_not_crashed(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        self.use_ollama(FakeOllama(chat_error="model requires more system memory"))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertEqual(self.texts(app.error), ["Ollama reported an error: model requires more system memory"])
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+
+    def test_unusable_model_answer_is_shown_not_crashed(self):
+        self.use_ollama(FakeOllama(answer={"summary": "Wear clothes.", "outfit": [], "warnings": []}))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertEqual(self.texts(app.error), ["The model did not suggest any clothes. Try again or pick another model."])
+
+
+class RecommendationTests(AppTestCase):
+    def test_empty_wardrobe_gets_general_advice(self):
+        fake = self.use_ollama(FakeOllama(answer=GENERIC_OUTFIT))
+        app = self.open_app()
+        self.assertTrue(any("Your wardrobe is empty, so this will be general advice." in t for t in self.texts(app.caption)))
+        app = self.click(app, "Recommend an outfit")
+        shown = self.shown(app)
+        self.assertIn("General advice for a cool day.", shown)
+        self.assertIn("**Any long sleeve top**", shown)
+        self.assertIn("Not in your wardrobe, a general suggestion.", shown)
+        self.assertNotIn("From your wardrobe.", shown)
+        self.assertEqual(fake.chats, 1)
+
+    def test_wardrobe_items_and_gaps_are_labelled_differently(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        self.use_ollama(FakeOllama(answer=OUTFIT))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        shown = self.shown(app)
+        self.assertIn("**Grey hoodie**", shown)  # the wardrobe's name, not the model's "hoodie"
+        self.assertIn("Mid layer. Wear: morning. From your wardrobe.", shown)
+        self.assertIn("Outerwear. Wear: evening. Not in your wardrobe, a general suggestion.", shown)
+        self.assertIn("Rain arrives in the evening.", self.texts(app.warning))
+        self.assertIn("Refresh recommendation", [b.label for b in app.button])
+
+    def test_recommendation_survives_a_restart_without_asking_the_model_again(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        fake = self.use_ollama(FakeOllama(answer=OUTFIT))
+        self.click(self.open_app(), "Recommend an outfit")
+        self.assertEqual(fake.chats, 1)
+
+        reopened = self.open_app()  # a brand new browser session
+        self.assertIn("**Grey hoodie**", self.shown(reopened))
+        self.assertIn("Refresh recommendation", [b.label for b in reopened.button])
+        self.assertEqual(fake.chats, 1)
+
+    def test_saved_recommendation_is_dropped_when_the_wardrobe_changes(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        self.use_ollama(FakeOllama(answer=OUTFIT))
+        self.click(self.open_app(), "Recommend an outfit")
+        wardrobe.add_item("Blue jeans", "Bottom", 3, False)
+
+        reopened = self.open_app()
+        self.assertIn("Recommend an outfit", [b.label for b in reopened.button])
+        self.assertNotIn("Layer up for the cold morning.", self.shown(reopened))
+
+    def test_damaged_saved_recommendation_is_ignored(self):
+        wardrobe.set_setting("recommendation", "{not json")
+        self.use_ollama(FakeOllama(answer=OUTFIT))
+        app = self.open_app()
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+
+
+class WardrobeTabTests(AppTestCase):
+    def test_add_and_see_an_item_by_hand_while_ollama_is_down(self):
+        self.ollama_is_down()
+        app = self.open_app()
+        app.text_input(key="add_name_0").set_value("Navy rain jacket")
+        app.selectbox(key="add_category_0").set_value("Outerwear")
+        app.checkbox(key="add_water_0").check()
+        (submit,) = [b for b in app.button if b.label == "Add to wardrobe"]
+        app = submit.click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertIn('Added "Navy rain jacket" to your wardrobe.', self.texts(app.success))
+        (item,) = wardrobe.list_items()
+        self.assertEqual((item.name, item.category, item.warmth_rating, item.water_resistant), ("Navy rain jacket", "Outerwear", 3, True))
+        self.assertIn("**Navy rain jacket**", self.shown(app))
+
+    def test_empty_name_is_rejected_with_a_message(self):
+        self.ollama_is_down()
+        app = self.open_app()
+        (submit,) = [b for b in app.button if b.label == "Add to wardrobe"]
+        app = submit.click().run()
+        self.assertIn("Give the item a name.", self.texts(app.error))
+        self.assertEqual(wardrobe.list_items(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

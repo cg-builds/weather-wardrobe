@@ -85,7 +85,7 @@ def build_prompt(
         f"{item.id} | {item.name} | {item.category} | {item.warmth_rating} | "
         f"{'yes' if item.water_resistant else 'no'} | {item.weather_suitability or 'not stated'}"
         for item in items
-    ] or ["(the wardrobe is empty)"]
+    ] or ["(the wardrobe is empty, so every piece must be a generic suggestion with item_id null)"]
 
     return "\n".join(
         [
@@ -204,6 +204,25 @@ def recommend(
     except ollama_client.OllamaError as exc:
         raise RecommendationError(str(exc)) from exc
     return parse_recommendation(answer, items, period_names, alerts)
+
+
+def as_answer(result: Recommendation) -> dict:
+    """A recommendation in the same shape as a model answer, so it can be saved as JSON
+    and later checked again with parse_recommendation()."""
+    return {
+        "summary": result.summary,
+        "outfit": [
+            {
+                "item_id": piece.item.id if piece.item else None,
+                "name": piece.name,
+                "category": piece.category,
+                "wear_when": list(piece.wear_when),
+                "reason": piece.reason,
+            }
+            for piece in result.pieces
+        ],
+        "warnings": list(result.warnings),
+    }
 
 
 def when_label(piece: Piece, period_names: list[str]) -> str:

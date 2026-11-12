@@ -3,6 +3,9 @@
 Run with:  streamlit run app.py
 """
 
+import hashlib
+import json
+
 import streamlit as st
 
 import ollama_client
@@ -135,6 +138,7 @@ def forecast_tab() -> None:
             forecast = weather.parse_day(payload, day)
     except weather.WeatherError as error:
         st.error(str(error))
+        st.button("Try again")  # failed lookups are never cached, so a rerun retries
         return
 
     show_forecast(location, forecast, units)
@@ -180,50 +184,82 @@ def recommendation_section(location: weather.Location, forecast: weather.DayFore
         st.error(str(error))
         return
     if not items:
-        st.info("Add some clothes in the Wardrobe tab to get an outfit recommendation.")
-        return
+        st.caption(
+            "Your wardrobe is empty, so this will be general advice. Add your clothes in the "
+            "Wardrobe tab to get outfits picked from what you own."
+        )
 
     model = pick_model("Outfit recommendations", "text", "text_model", "llama3.2")
     if model is None:
         return
 
     # A recommendation is kept until the day, place, units, model or wardrobe changes.
-    signature = (location.label, forecast.day, units.imperial, model.name, tuple(items))
-    stored = st.session_state.get("recommendation")
-    result = stored[1] if stored and stored[0] == signature else None
+    wardrobe_fingerprint = hashlib.sha256(repr(items).encode("utf-8")).hexdigest()
+    key = [location.label, forecast.day.isoformat(), units.imperial, model.name, wardrobe_fingerprint]
+    result = saved_recommendation(key, items, forecast, units)
 
     if st.button("Refresh recommendation" if result else "Recommend an outfit", type="secondary" if result else "primary"):
-        with st.spinner(f"Choosing an outfit with {model.name}. This can take a minute the first time."):
+        waiting = f"Choosing an outfit with {model.name}. The first one can take a minute while the model loads."
+        with st.spinner(waiting, show_time=True):
             try:
                 result = recommender.recommend(forecast, units, items, model)
             except recommender.RecommendationError as error:
-                st.error(str(error))
-                return
-        st.session_state.recommendation = (signature, result)
-        st.rerun()
+                st.error(f"{error} Your earlier recommendation is still shown below." if result else str(error))
+            else:
+                st.session_state.recommendation = (key, result)
+                remember("recommendation", json.dumps({"for": key, "answer": recommender.as_answer(result)}))
+                st.rerun()
 
     if result:
         show_recommendation(result, forecast)
 
 
+def saved_recommendation(
+    key: list, items: list[wardrobe.Item], forecast: weather.DayForecast, units: weather.Units
+) -> recommender.Recommendation | None:
+    """The recommendation made earlier for exactly this day, place, units, model and wardrobe, if any.
+
+    It is kept in the browser session and also in the database, so it survives a page
+    reload or an app restart. The saved copy goes through the same checks as a fresh answer.
+    """
+    in_session = st.session_state.get("recommendation")
+    if in_session and in_session[0] == key:
+        return in_session[1]
+    try:
+        saved = json.loads(recall("recommendation") or "{}")
+        if saved.get("for") != key:
+            return None
+        result = recommender.parse_recommendation(
+            saved["answer"], items, [period.name for period in forecast.periods], weather.build_alerts(forecast, units)
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, recommender.RecommendationError):
+        return None  # a damaged saved copy is simply ignored
+    st.session_state.recommendation = (key, result)
+    return result
+
+
 def pick_model(feature: str, kind: str, setting: str, pull_hint: str, otherwise: str = "") -> ollama_client.Model | None:
-    """Say which local model powers a feature (or why the feature is off) and return it.
+    """Say which local model powers a feature (or why it is unavailable) and return it.
 
     kind is "vision" or "text". setting is the saved preference that remembers the choice.
     """
     try:
         models = [model for model in installed_models() if getattr(model, kind)]
     except ollama_client.OllamaError as error:
-        st.caption(f"{feature} is off: {error} {otherwise}".strip())
+        st.warning(f"{feature} unavailable: {error} {otherwise}".strip())
+        st.button("Check again", key=f"retry_{setting}")  # failed lookups are never cached, so a rerun retries
         return None
     if not models:
-        st.caption(
-            f"{feature} is off: Ollama has no {kind} model installed. "
+        st.info(
+            f"{feature} unavailable: Ollama has no {kind} model installed. "
             f"Run `ollama pull {pull_hint}` in a terminal to get one. {otherwise}".strip()
         )
+        if st.button("Check again", key=f"retry_{setting}"):
+            installed_models.clear()
+            st.rerun()
         return None
     if len(models) == 1:
-        st.caption(f"{feature} runs on this PC with {models[0].name}.")
+        st.caption(f"{feature}: using {models[0].name}, running on this PC.")
         return models[0]
 
     names = [model.name for model in models]
@@ -246,7 +282,7 @@ def autofill_from_photo(photo, model: ollama_client.Model, version: int) -> None
     """
     if st.session_state.get("tagged_photo") != photo.file_id:
         waiting = f"Reading the photo with {model.name}. The first photo can take a minute while the model loads."
-        with st.spinner(waiting):
+        with st.spinner(waiting, show_time=True):
             try:
                 suggestion = tagger.suggest(photo.getvalue(), model)
             except tagger.TaggingError as error:
@@ -383,7 +419,7 @@ def wardrobe_tab() -> None:
 def main() -> None:
     st.set_page_config(page_title="Weather Wardrobe", layout="centered")
     st.title("Weather Wardrobe")
-    st.caption("The whole day's weather, split into the parts of the day you dress for.")
+    st.caption("The whole day's weather, and what to wear for it from your own wardrobe.")
 
     forecast, clothes = st.tabs(["Forecast", "Wardrobe"])
     with forecast:
