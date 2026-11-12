@@ -3,18 +3,18 @@
 A PC app that reads the whole day's weather and tells you what to wear.
 All AI runs locally through Ollama, so your wardrobe photos never leave your computer.
 
-Status: Milestone 3 of 5 (weather forecast, plus a wardrobe that fills itself in from photos).
-Outfit recommendations come next.
+Status: Milestone 4 of 5 (forecast, photo wardrobe, and layered outfit recommendations).
+Polish and fallbacks come next.
 
 ## What you need
 
 - Windows 10 or 11
 - Python 3.10 or newer (https://www.python.org/downloads/)
-- Ollama (https://ollama.com) with one vision model, for filling in items from photos
+- Ollama (https://ollama.com) with at least one model
 
 No API key or account is needed. Weather comes from Open-Meteo, which is free.
 
-### Getting a vision model
+### Getting a model
 
 After installing Ollama, run this once in a terminal (about 8 GB download):
 
@@ -22,8 +22,19 @@ After installing Ollama, run this once in a terminal (about 8 GB download):
 ollama pull llama3.2-vision
 ```
 
-Any Ollama model with vision support works. If you have several, pick one in the
-Wardrobe tab. Without Ollama the app still works: you fill in item details by hand.
+That one model can both read clothing photos and recommend outfits. Any Ollama model
+works for recommendations, and any model with vision support works for photos. If you
+have several, pick which to use in the app.
+
+Without Ollama the forecast and wardrobe still work: you fill in item details by hand,
+and there are no outfit recommendations.
+
+## How to use it
+
+1. Type your city in the sidebar to see the day split into morning, afternoon and evening.
+2. In the Wardrobe tab, add your clothes. Upload a photo and the details fill themselves in.
+3. Back on the Forecast tab, click "Recommend an outfit" for a layered outfit from your
+   own wardrobe, with a plan for each part of the day.
 
 ## Setup (once)
 
@@ -66,6 +77,7 @@ To back up or move your wardrobe, copy the `data` folder. To start over, delete 
   to Open-Meteo, to get the forecast.
 - Your wardrobe and photos stay in the `data` folder on your PC.
 - Photos are read by Ollama running on your own PC (address 127.0.0.1). They are never uploaded.
+- Recommendations are also made by Ollama on your PC, from the forecast and your wardrobe list.
 - Streamlit usage statistics are turned off in `.streamlit\config.toml`.
 
 ## Files
@@ -77,5 +89,6 @@ To back up or move your wardrobe, copy the `data` folder. To start over, delete 
 | `wardrobe.py` | Stores clothing items, photos and saved settings in the `data` folder |
 | `ollama_client.py` | Talks to the local Ollama server |
 | `tagger.py` | Asks a vision model to describe a clothing photo and checks its answer |
+| `recommender.py` | Asks a text model for a layered outfit and checks it against the wardrobe |
 | `tests\` | Unit tests (no internet or Ollama needed) |
 | `tools\check.cmd` | One command to verify the project |

@@ -32,6 +32,10 @@ class Model:
         return "vision" in self.capabilities
 
     @property
+    def text(self) -> bool:
+        return "completion" in self.capabilities
+
+    @property
     def thinking(self) -> bool:
         return "thinking" in self.capabilities
 
@@ -76,8 +80,18 @@ def list_models() -> list[Model]:
     return models
 
 
-def chat_json(model: Model, prompt: str, schema: dict, images: tuple[bytes, ...] = ()) -> dict:
-    """Ask a model one question and get back a JSON object shaped by the schema."""
+def chat_json(
+    model: Model,
+    prompt: str,
+    schema: dict,
+    images: tuple[bytes, ...] = (),
+    context_size: int | None = None,
+) -> dict:
+    """Ask a model one question and get back a JSON object shaped by the schema.
+
+    context_size overrides the model's context window; leave it as None to keep the
+    model's own setting (changing it makes Ollama reload the model).
+    """
     message: dict = {"role": "user", "content": prompt}
     if images:
         message["images"] = [base64.b64encode(image).decode("ascii") for image in images]
@@ -88,6 +102,8 @@ def chat_json(model: Model, prompt: str, schema: dict, images: tuple[bytes, ...]
         "format": schema,
         "options": {"temperature": 0},
     }
+    if context_size:
+        payload["options"]["num_ctx"] = context_size
     if model.thinking:
         payload["think"] = False  # a direct answer is faster and all we need
 

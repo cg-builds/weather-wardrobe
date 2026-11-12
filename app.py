@@ -6,6 +6,7 @@ Run with:  streamlit run app.py
 import streamlit as st
 
 import ollama_client
+import recommender
 import tagger
 import wardrobe
 import weather
@@ -34,7 +35,7 @@ def saved_preferences() -> dict[str, str]:
     """Saved preferences, read once per browser session. Widget defaults must stay
     the same between reruns, or Streamlit would treat them as new widgets."""
     return st.session_state.setdefault(
-        "saved", {key: recall(key) for key in ("city", "imperial", "location", "vision_model")}
+        "saved", {key: recall(key) for key in ("city", "imperial", "location", "vision_model", "text_model")}
     )
 
 
@@ -137,35 +138,103 @@ def forecast_tab() -> None:
         return
 
     show_forecast(location, forecast, units)
+    recommendation_section(location, forecast, units)
 
 
-def pick_vision_model() -> ollama_client.Model | None:
-    """Say which local model reads photos (or why auto-fill is off) and return it."""
-    by_hand = "You can still fill in the details by hand."
+def show_recommendation(result: recommender.Recommendation, forecast: weather.DayForecast) -> None:
+    period_names = [period.name for period in forecast.periods]
+    if result.summary:
+        st.write(result.summary)
+    for warning in result.warnings:
+        st.warning(warning)
+
+    for piece in result.pieces:
+        with st.container(border=True):
+            picture = wardrobe.image_file(piece.item) if piece.item else None
+            if picture:
+                picture_column, text_column = st.columns([1, 5])
+                picture_column.image(str(picture), width="stretch")
+            else:
+                text_column = st.container()  # no photo: use the full width, no empty gap
+            text_column.markdown(f"**{piece.name}**")
+            source = "From your wardrobe" if piece.item else "Not in your wardrobe, a general suggestion"
+            text_column.caption(
+                f"{piece.category}. Wear: {recommender.when_label(piece, period_names).lower()}. {source}."
+            )
+            if piece.reason:
+                text_column.write(piece.reason)
+
+    st.markdown("**Through the day**")
+    for column, period in zip(st.columns(len(period_names)), forecast.periods):
+        with column, st.container(border=True):
+            st.markdown(f"**{period.name}**")
+            st.caption(period.hours)
+            st.markdown("\n".join(f"- {piece.name}" for piece in result.worn_in(period.name)) or "Nothing listed.")
+
+
+def recommendation_section(location: weather.Location, forecast: weather.DayForecast, units: weather.Units) -> None:
+    st.subheader("What to wear")
     try:
-        models = [model for model in installed_models() if model.vision]
+        items = wardrobe.list_items()
+    except wardrobe.WardrobeError as error:
+        st.error(str(error))
+        return
+    if not items:
+        st.info("Add some clothes in the Wardrobe tab to get an outfit recommendation.")
+        return
+
+    model = pick_model("Outfit recommendations", "text", "text_model", "llama3.2")
+    if model is None:
+        return
+
+    # A recommendation is kept until the day, place, units, model or wardrobe changes.
+    signature = (location.label, forecast.day, units.imperial, model.name, tuple(items))
+    stored = st.session_state.get("recommendation")
+    result = stored[1] if stored and stored[0] == signature else None
+
+    if st.button("Refresh recommendation" if result else "Recommend an outfit", type="secondary" if result else "primary"):
+        with st.spinner(f"Choosing an outfit with {model.name}. This can take a minute the first time."):
+            try:
+                result = recommender.recommend(forecast, units, items, model)
+            except recommender.RecommendationError as error:
+                st.error(str(error))
+                return
+        st.session_state.recommendation = (signature, result)
+        st.rerun()
+
+    if result:
+        show_recommendation(result, forecast)
+
+
+def pick_model(feature: str, kind: str, setting: str, pull_hint: str, otherwise: str = "") -> ollama_client.Model | None:
+    """Say which local model powers a feature (or why the feature is off) and return it.
+
+    kind is "vision" or "text". setting is the saved preference that remembers the choice.
+    """
+    try:
+        models = [model for model in installed_models() if getattr(model, kind)]
     except ollama_client.OllamaError as error:
-        st.caption(f"Auto-fill from photo is off: {error} {by_hand}")
+        st.caption(f"{feature} is off: {error} {otherwise}".strip())
         return None
     if not models:
         st.caption(
-            "Auto-fill from photo is off: Ollama has no vision model installed. "
-            f"Run `ollama pull llama3.2-vision` in a terminal to get one. {by_hand}"
+            f"{feature} is off: Ollama has no {kind} model installed. "
+            f"Run `ollama pull {pull_hint}` in a terminal to get one. {otherwise}".strip()
         )
         return None
     if len(models) == 1:
-        st.caption(f"Photos are read on this PC by {models[0].name}.")
+        st.caption(f"{feature} runs on this PC with {models[0].name}.")
         return models[0]
 
     names = [model.name for model in models]
-    saved_name = saved_preferences()["vision_model"]
+    saved_name = saved_preferences()[setting]
     choice = st.selectbox(
-        "Vision model for auto-fill",
+        f"Model for {feature.lower()}",
         names,
         index=names.index(saved_name) if saved_name in names else 0,
         help="Runs on this PC through Ollama. Smaller models answer faster.",
     )
-    remember("vision_model", choice)
+    remember(setting, choice)
     return models[names.index(choice)]
 
 
@@ -210,7 +279,13 @@ def add_item_form(start_open: bool) -> None:
     expanded = st.session_state.setdefault("add_form_open", start_open)
 
     with st.expander("Add an item", expanded=expanded):
-        model = pick_vision_model()
+        model = pick_model(
+            "Auto-fill from photo",
+            "vision",
+            "vision_model",
+            "llama3.2-vision",
+            otherwise="You can still fill in the details by hand.",
+        )
         photo = st.file_uploader(
             "Photo (optional, JPG or PNG)", type=["jpg", "jpeg", "png"], key=f"add_photo_{version}"
         )
