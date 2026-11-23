@@ -18,6 +18,13 @@ IMAGES_FOLDER = "images"
 # Fixed vocabularies keep the data consistent for the AI in later milestones.
 CATEGORIES = ("Top", "Mid layer", "Outerwear", "Bottom", "Dress", "Footwear", "Accessory")
 WARMTH_LABELS = {1: "Very light", 2: "Light", 3: "Medium", 4: "Warm", 5: "Very warm"}
+# How an item looks. Each one may also be unknown: "" for colour and pattern, 0 for formality.
+COLOURS = (
+    *("Black", "White", "Grey", "Navy", "Beige", "Brown", "Denim", "Olive"),
+    *("Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Burgundy"),
+)
+PATTERNS = ("Solid", "Striped", "Checked", "Floral", "Graphic", "Other")
+FORMALITY_LABELS = {1: "Sporty", 2: "Casual", 3: "Smart casual", 4: "Business", 5: "Formal"}
 
 MAX_NAME_LENGTH = 80
 MAX_SUITABILITY_LENGTH = 200
@@ -34,13 +41,23 @@ CREATE TABLE IF NOT EXISTS clothing_items (
     water_resistant INTEGER NOT NULL DEFAULT 0 CHECK (water_resistant IN (0, 1)),
     image_path      TEXT,
     created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    weather_suitability TEXT NOT NULL DEFAULT ''
+    weather_suitability TEXT NOT NULL DEFAULT '',
+    colour          TEXT NOT NULL DEFAULT '',
+    pattern         TEXT NOT NULL DEFAULT '',
+    formality       INTEGER NOT NULL DEFAULT 0 CHECK (formality BETWEEN 0 AND 5)
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 """
+# Columns added after the first version. Databases created before then are upgraded in place.
+ADDED_COLUMNS = {
+    "weather_suitability": "TEXT NOT NULL DEFAULT ''",
+    "colour": "TEXT NOT NULL DEFAULT ''",
+    "pattern": "TEXT NOT NULL DEFAULT ''",
+    "formality": "INTEGER NOT NULL DEFAULT 0 CHECK (formality BETWEEN 0 AND 5)",
+}
 
 
 class WardrobeError(Exception):
@@ -57,10 +74,24 @@ class Item:
     image_path: str | None  # relative to DATA_DIR, so the data folder can be moved
     created_at: str
     weather_suitability: str = ""
+    colour: str = ""
+    pattern: str = ""
+    formality: int = 0
 
     @property
     def warmth_label(self) -> str:
         return WARMTH_LABELS.get(self.warmth_rating, "Unknown")
+
+    @property
+    def styled(self) -> bool:
+        """True once colour, pattern and formality are all known."""
+        return bool(self.colour and self.pattern and self.formality)
+
+    @property
+    def style_label(self) -> str:
+        """The known style details in words, for example "Navy, striped, casual"."""
+        parts = [self.colour, self.pattern, FORMALITY_LABELS.get(self.formality, "")]
+        return ", ".join(part for part in parts if part).capitalize()
 
 
 @contextmanager
@@ -72,10 +103,10 @@ def _connect():
         connection = sqlite3.connect(DATA_DIR / DB_NAME)
         connection.row_factory = sqlite3.Row
         connection.executescript(SCHEMA)
-        # Upgrade databases created before the weather_suitability column existed.
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(clothing_items)")}
-        if "weather_suitability" not in columns:
-            connection.execute("ALTER TABLE clothing_items ADD COLUMN weather_suitability TEXT NOT NULL DEFAULT ''")
+        for column, definition in ADDED_COLUMNS.items():
+            if column not in columns:
+                connection.execute(f"ALTER TABLE clothing_items ADD COLUMN {column} {definition}")
         with connection:
             yield connection
     except (sqlite3.Error, OSError) as exc:
@@ -134,6 +165,16 @@ def image_file(item: Item) -> Path | None:
     return path if path is not None and path.is_file() else None
 
 
+def _check_style(colour: str, pattern: str, formality: int) -> None:
+    """Raise WardrobeError unless each style detail is from its list or left unknown."""
+    if colour and colour not in COLOURS:
+        raise WardrobeError("Pick a colour from the list.")
+    if pattern and pattern not in PATTERNS:
+        raise WardrobeError("Pick a pattern from the list.")
+    if isinstance(formality, bool) or not isinstance(formality, int) or formality not in (0, *FORMALITY_LABELS):
+        raise WardrobeError("Pick a formality from the list.")
+
+
 def add_item(
     name: str,
     category: str,
@@ -141,6 +182,9 @@ def add_item(
     water_resistant: bool,
     image_bytes: bytes | None = None,
     weather_suitability: str = "",
+    colour: str = "",
+    pattern: str = "",
+    formality: int = 0,
 ) -> int:
     """Validate and store a clothing item. Returns the new item's id."""
     name = name.strip()
@@ -155,15 +199,17 @@ def add_item(
         raise WardrobeError("Pick a category from the list.")
     if isinstance(warmth_rating, bool) or not isinstance(warmth_rating, int) or warmth_rating not in WARMTH_LABELS:
         raise WardrobeError("Warmth must be a whole number from 1 to 5.")
+    _check_style(colour, pattern, formality)
 
     image_path = _save_image(image_bytes) if image_bytes else None
     try:
         with _connect() as connection:
             cursor = connection.execute(
                 "INSERT INTO clothing_items "
-                "(name, category, warmth_rating, water_resistant, image_path, weather_suitability) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (name, category, warmth_rating, int(bool(water_resistant)), image_path, weather_suitability),
+                "(name, category, warmth_rating, water_resistant, image_path, weather_suitability, "
+                "colour, pattern, formality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, category, warmth_rating, int(bool(water_resistant)), image_path, weather_suitability)
+                + (colour, pattern, formality),
             )
             return cursor.lastrowid
     except WardrobeError:
@@ -171,12 +217,23 @@ def add_item(
         raise
 
 
+def set_style(item_id: int, colour: str, pattern: str, formality: int) -> bool:
+    """Change how an item looks. Returns False if the item does not exist."""
+    _check_style(colour, pattern, formality)
+    with _connect() as connection:
+        cursor = connection.execute(
+            "UPDATE clothing_items SET colour = ?, pattern = ?, formality = ? WHERE id = ?",
+            (colour, pattern, formality, item_id),
+        )
+        return cursor.rowcount > 0
+
+
 def list_items() -> list[Item]:
     """All items, grouped by category in CATEGORIES order, then by name."""
     with _connect() as connection:
         rows = connection.execute(
             "SELECT id, name, category, warmth_rating, water_resistant, image_path, created_at, "
-            "weather_suitability FROM clothing_items"
+            "weather_suitability, colour, pattern, formality FROM clothing_items"
         ).fetchall()
     items = [
         Item(
@@ -188,6 +245,9 @@ def list_items() -> list[Item]:
             image_path=row["image_path"],
             created_at=row["created_at"],
             weather_suitability=row["weather_suitability"],
+            colour=row["colour"],
+            pattern=row["pattern"],
+            formality=row["formality"],
         )
         for row in rows
     ]

@@ -10,6 +10,7 @@ import streamlit as st
 
 import ollama_client
 import recommender
+import style
 import tagger
 import wardrobe
 import weather
@@ -17,6 +18,10 @@ import weather
 METRIC_LABEL = "Metric (°C, km/h)"
 IMPERIAL_LABEL = "Imperial (°F, mph)"
 GRID_COLUMNS = 3
+# Style details may be left unknown, shown as "Not set".
+COLOUR_CHOICES = ("", *wardrobe.COLOURS)
+PATTERN_CHOICES = ("", *wardrobe.PATTERNS)
+FORMALITY_CHOICES = (0, *wardrobe.FORMALITY_LABELS)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -151,6 +156,11 @@ def show_recommendation(result: recommender.Recommendation, forecast: weather.Da
         st.write(result.summary)
     for warning in result.warnings:
         st.warning(warning)
+    verdict = style.review([piece.item for piece in result.pieces if piece.item])
+    if verdict.praise:
+        st.markdown(f"**Why it works:** {verdict.praise}")
+    for problem in verdict.problems:
+        st.info(f"Style note: {problem}")
 
     for piece in result.pieces:
         with st.container(border=True):
@@ -293,6 +303,9 @@ def autofill_from_photo(photo, model: ollama_client.Model, version: int) -> None
                 st.session_state[f"add_warmth_{version}"] = suggestion.warmth_rating
                 st.session_state[f"add_water_{version}"] = suggestion.water_resistant
                 st.session_state[f"add_suitability_{version}"] = suggestion.weather_suitability
+                st.session_state[f"add_{version}_colour"] = suggestion.colour
+                st.session_state[f"add_{version}_pattern"] = suggestion.pattern
+                st.session_state[f"add_{version}_formality"] = suggestion.formality
                 st.session_state.tag_result = (
                     "success",
                     "Filled in from the photo. Check the details below, then add the item.",
@@ -306,7 +319,26 @@ def autofill_from_photo(photo, model: ollama_client.Model, version: int) -> None
         st.rerun()
 
 
-def add_item_form(start_open: bool) -> None:
+def style_inputs(key: str, places: list, colour: str = "", pattern: str = "", formality: int = 0) -> tuple[str, str, int]:
+    """Dropdowns for colour, pattern and formality, one in each of the three places given.
+
+    The starting values only apply the first time a key is used. After that the
+    dropdowns keep what was last picked, or what auto-fill put into the session.
+    """
+    fields = (
+        ("Colour", "colour", COLOUR_CHOICES, colour, lambda value: value or "Not set"),
+        ("Pattern", "pattern", PATTERN_CHOICES, pattern, lambda value: value or "Not set"),
+        ("Formality", "formality", FORMALITY_CHOICES, formality, lambda value: wardrobe.FORMALITY_LABELS.get(value, "Not set")),
+    )
+    picked = []
+    for place, (label, name, choices, start, show) in zip(places, fields):
+        st.session_state.setdefault(f"{key}_{name}", start if start in choices else choices[0])
+        picked.append(place.selectbox(label, choices, format_func=show, key=f"{key}_{name}"))
+    return tuple(picked)
+
+
+def add_item_form(start_open: bool) -> ollama_client.Model | None:
+    """Draw the add form. Returns the vision model in use, if there is one."""
     # A new version number gives the form fresh, empty widgets after a successful add,
     # while a failed add keeps what the user typed.
     version = st.session_state.setdefault("add_form_version", 0)
@@ -354,13 +386,14 @@ def add_item_form(start_open: bool) -> None:
                 max_chars=wardrobe.MAX_SUITABILITY_LENGTH,
                 key=f"add_suitability_{version}",
             )
+            colour, pattern, formality = style_inputs(f"add_{version}", st.columns(3))
+            st.caption("Colour, pattern and formality are optional. Outfits are matched on them as well as on the weather.")
             submitted = st.form_submit_button("Add to wardrobe", type="primary")
 
         if submitted:
             try:
-                wardrobe.add_item(
-                    name, category, warmth, water_resistant, photo.getvalue() if photo else None, suitability
-                )
+                image = photo.getvalue() if photo else None
+                wardrobe.add_item(name, category, warmth, water_resistant, image, suitability, colour, pattern, formality)
             except wardrobe.WardrobeError as error:
                 st.error(str(error))
             else:
@@ -368,6 +401,33 @@ def add_item_form(start_open: bool) -> None:
                 st.session_state.pop("tagged_photo", None)
                 st.session_state.flash = f'Added "{name.strip()}" to your wardrobe.'
                 st.rerun()
+    return model
+
+
+def fill_in_style(items: list[wardrobe.Item], model: ollama_client.Model) -> None:
+    """Read each item's saved photo again and store the style details that are still missing.
+
+    Details already set are kept, so anything the user chose by hand is never overwritten.
+    """
+    complete = 0
+    progress = st.progress(0.0)
+    for index, item in enumerate(items):
+        progress.progress(index / len(items), text=f"Reading {item.name} ({index + 1} of {len(items)}) with {model.name}")
+        picture = wardrobe.image_file(item)
+        if picture is None:
+            continue
+        try:
+            found = tagger.suggest(picture.read_bytes(), model)
+            new = (item.colour or found.colour, item.pattern or found.pattern, item.formality or found.formality)
+            wardrobe.set_style(item.id, *new)
+        except (tagger.TaggingError, wardrobe.WardrobeError, OSError):
+            continue  # this item simply stays as it was
+        complete += all(new)
+    message = f"Style details are now complete for {complete} of {len(items)} items."
+    if complete < len(items):
+        message += " Set the rest by hand with the Style button on each item."
+    st.session_state.flash = message
+    st.rerun()
 
 
 def show_item(item: wardrobe.Item) -> None:
@@ -379,6 +439,21 @@ def show_item(item: wardrobe.Item) -> None:
     st.caption(details + (", water resistant" if item.water_resistant else ""))
     if item.weather_suitability:
         st.caption(f"Suits: {item.weather_suitability}")
+    st.caption(f"Style: {item.style_label or 'not set'}")
+
+    with st.popover("Style"):
+        # The stored values are part of the key, so the dropdowns start again from
+        # the new values whenever the item's style changes.
+        key = f"style_{item.id}_{item.colour}_{item.pattern}_{item.formality}"
+        chosen = style_inputs(key, [st, st, st], item.colour, item.pattern, item.formality)
+        if st.button("Save", key=f"save_{key}", type="primary"):
+            try:
+                wardrobe.set_style(item.id, *chosen)
+            except wardrobe.WardrobeError as error:
+                st.error(str(error))
+            else:
+                st.session_state.flash = f'Updated the style of "{item.name}".'
+                st.rerun()
 
     with st.popover("Delete"):
         st.write(f'Delete "{item.name}"? This cannot be undone.')
@@ -403,11 +478,18 @@ def wardrobe_tab() -> None:
         st.error(str(error))
         return
 
-    add_item_form(start_open=not items)
+    vision_model = add_item_form(start_open=not items)
 
     if not items:
         st.info("Your wardrobe is empty. Add your first item above.")
         return
+
+    unstyled = [item for item in items if not item.styled and wardrobe.image_file(item)]
+    if vision_model and unstyled:
+        count = f"{len(unstyled)} item{'s' if len(unstyled) != 1 else ''}"
+        st.caption(f"{count} with a photo still miss a colour, pattern or formality. Outfit matching uses all three.")
+        if st.button(f"Fill in style details from photos ({len(unstyled)})"):
+            fill_in_style(unstyled, vision_model)
 
     st.subheader(f"{len(items)} item{'s' if len(items) != 1 else ''}")
     columns = st.columns(GRID_COLUMNS)

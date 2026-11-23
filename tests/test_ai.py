@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import ollama_client  # noqa: E402
 import tagger  # noqa: E402
+import wardrobe  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake image body"
 VISION = ollama_client.Model("eyes:1b", ("completion", "vision"))
@@ -149,6 +150,52 @@ class ParseSuggestionTests(unittest.TestCase):
                     tagger.parse_suggestion(dict(GOOD_ANSWER, **change))
         with self.assertRaises(tagger.TaggingError):
             tagger.parse_suggestion({})
+
+
+class ParseStyleTests(unittest.TestCase):
+    STYLED_ANSWER = dict(GOOD_ANSWER, colour="Navy", pattern="Solid", formality=1)
+
+    def test_style_details_are_read(self):
+        suggestion = tagger.parse_suggestion(self.STYLED_ANSWER)
+        self.assertEqual((suggestion.colour, suggestion.pattern, suggestion.formality), ("Navy", "Solid", 1))
+
+    def test_tidies_harmless_variations(self):
+        suggestion = tagger.parse_suggestion(dict(GOOD_ANSWER, colour=" navy ", pattern="STRIPED", formality=3.0))
+        self.assertEqual((suggestion.colour, suggestion.pattern, suggestion.formality), ("Navy", "Striped", 3))
+
+    def test_unusable_style_is_left_unknown_without_losing_the_rest(self):
+        bad_changes = [
+            {"colour": "Turquoise"},
+            {"colour": None},
+            {"colour": 7},
+            {"pattern": "Zigzag"},
+            {"pattern": ["Solid"]},
+            {"formality": 0},
+            {"formality": 9},
+            {"formality": 2.5},
+            {"formality": "3"},
+            {"formality": True},
+        ]
+        for change in bad_changes:
+            with self.subTest(change=change):
+                suggestion = tagger.parse_suggestion(dict(self.STYLED_ANSWER, **change))
+                (field,) = change
+                self.assertFalse(getattr(suggestion, field))
+                self.assertEqual(suggestion.name, "Navy rain jacket")
+                # The other two details are still used.
+                self.assertEqual(sum(map(bool, (suggestion.colour, suggestion.pattern, suggestion.formality))), 2)
+
+    def test_schema_only_offers_the_wardrobe_lists(self):
+        properties = tagger.SCHEMA["properties"]
+        self.assertEqual(properties["colour"]["enum"], list(wardrobe.COLOURS))
+        self.assertEqual(properties["pattern"]["enum"], list(wardrobe.PATTERNS))
+        self.assertEqual(properties["formality"]["enum"], [1, 2, 3, 4, 5])
+        self.assertLessEqual({"colour", "pattern", "formality"}, set(tagger.SCHEMA["required"]))
+
+    def test_prompt_names_every_colour_and_pattern(self):
+        for word in (*wardrobe.COLOURS, *wardrobe.PATTERNS):
+            with self.subTest(word=word):
+                self.assertIn(word, tagger.PROMPT)
 
 
 class SuggestTests(unittest.TestCase):

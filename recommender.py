@@ -2,13 +2,16 @@
 
 A local text model does the choosing. Its answer is treated as untrusted: item ids are
 checked against the real wardrobe, and anything it made up is clearly marked as generic.
+Pieces that look wrong together are then swapped by the fixed rules in style.py.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 
 import ollama_client
+import style
 import wardrobe
 import weather
 
@@ -83,7 +86,9 @@ def build_prompt(
     change_lines = [f"- {alert}" for alert in alerts] or ["- None. The weather is steady all day."]
     wardrobe_lines = [
         f"{item.id} | {item.name} | {item.category} | {item.warmth_rating} | "
-        f"{'yes' if item.water_resistant else 'no'} | {item.weather_suitability or 'not stated'}"
+        f"{'yes' if item.water_resistant else 'no'} | {item.weather_suitability or 'not stated'} | "
+        f"{style.colour_of(item) or 'unknown'} | {item.pattern or 'unknown'} | "
+        f"{wardrobe.FORMALITY_LABELS.get(item.formality, 'unknown')}"
         for item in items
     ] or ["(the wardrobe is empty, so every piece must be a generic suggestion with item_id null)"]
 
@@ -100,7 +105,7 @@ def build_prompt(
             *change_lines,
             "",
             "WARDROBE, one item per line as: id | name | category | warmth 1 (very light) to 5 (very warm) "
-            "| water resistant | suits",
+            "| water resistant | suits | colour | pattern | formality",
             *wardrobe_lines,
             "",
             "RULES:",
@@ -120,6 +125,10 @@ def build_prompt(
             "wearer should do about it. Use an empty list if the weather is steady.",
             "8. summary: one or two sentences describing the plan for the day.",
             "9. In summary, reason and warnings, refer to pieces by name only. Never write an id number.",
+            "10. The weather always comes first. Among pieces that suit it equally well, prefer ones that "
+            "look good together: build on neutral colours (black, white, grey, navy, beige, brown, denim), "
+            "add at most two other colours, wear at most one patterned piece, and keep every piece within "
+            "one step of the same formality.",
             "Answer in JSON.",
         ]
     )
@@ -188,6 +197,35 @@ def parse_recommendation(
     )
 
 
+def _renamed(text: str, names: dict[str, str], limit: int) -> str:
+    """The text with each old piece name replaced by the name of the piece that took its place."""
+    for old, new in names.items():
+        text = re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", lambda _: new, text, flags=re.IGNORECASE)
+    return _text(text, limit)
+
+
+def restyle(result: Recommendation, items: list[wardrobe.Item]) -> Recommendation:
+    """Swap pieces that look wrong together for wardrobe items that do the same job in the weather."""
+    swaps = style.improve([piece.item for piece in result.pieces if piece.item], items)
+    if not swaps:
+        return result
+    # The model's own sentences may mention a piece that is no longer in the outfit.
+    names = {piece.name: swaps[piece.item.id].name for piece in result.pieces if piece.item and piece.item.id in swaps}
+    pieces = []
+    for piece in result.pieces:
+        new = swaps.get(piece.item.id) if piece.item else None
+        if new is None:
+            pieces.append(replace(piece, reason=_renamed(piece.reason, names, MAX_REASON_LENGTH)))
+            continue
+        reason = f"Chosen over {piece.name}: it suits the same weather and goes better with the rest of the outfit."
+        pieces.append(Piece(new.name, new.category, piece.wear_when, _text(reason, MAX_REASON_LENGTH), new))
+    return Recommendation(
+        summary=_renamed(result.summary, names, MAX_SUMMARY_LENGTH),
+        pieces=tuple(pieces),
+        warnings=tuple(_renamed(warning, names, MAX_WARNING_LENGTH) for warning in result.warnings),
+    )
+
+
 def recommend(
     forecast: weather.DayForecast,
     units: weather.Units,
@@ -203,7 +241,7 @@ def recommend(
         answer = ollama_client.chat_json(model, prompt, build_schema(period_names), context_size=context)
     except ollama_client.OllamaError as exc:
         raise RecommendationError(str(exc)) from exc
-    return parse_recommendation(answer, items, period_names, alerts)
+    return restyle(parse_recommendation(answer, items, period_names, alerts), items)
 
 
 def as_answer(result: Recommendation) -> dict:

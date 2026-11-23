@@ -7,6 +7,8 @@ All AI runs locally through Ollama, so your wardrobe photos never leave your com
   temperature swings, rain and wind.
 - Build a wardrobe from photos. A local vision model fills in the details for you.
 - Get a layered outfit from your own clothes, with a plan for each part of the day.
+- Outfits are matched on looks too. Each item has a colour, a pattern and a formality,
+  and fixed style rules swap out pieces that clash for ones that do the same job.
 - No clothes added yet, or nothing suitable? You still get general advice
   ("Any light waterproof jacket").
 
@@ -47,6 +49,28 @@ app, and close it to stop the app.
 3. Back on the Forecast tab, click "Recommend an outfit".
 
 The app remembers your city, your settings and the day's recommendation.
+
+## How outfits are matched on looks
+
+The model picks clothes for the weather. Fixed rules in `style.py` then check how the
+pieces look together and swap a piece only for one that does the same job: same
+category, same rain protection, warmth within one step.
+
+- Neutrals (black, white, grey, navy, beige, brown, denim) go with anything.
+- At most two other colours in one outfit.
+- Two strong colours must be neighbours or opposites on the colour wheel. Blue, olive
+  and burgundy are easygoing and never clash.
+- Only one patterned piece.
+- Formality within one step. Outerwear is exempt, and accessories are not judged at all.
+
+A swapped piece says which item it replaced. If nothing in the wardrobe can fix a
+problem, the outfit is kept and a style note points it out. These are rules of thumb,
+not laws of taste, and the tables at the top of `style.py` are easy to adjust.
+
+Items added before this feature have no style details yet. In the Wardrobe tab, click
+"Fill in style details from photos" to have the vision model read the saved photos, or
+use the Style button on an item to set them by hand. Until then, a colour word in the
+item's name ("Navy rain jacket") is used as its colour.
 
 ## If something is not working
 
@@ -101,7 +125,8 @@ Start the app without the launcher:
 | `weather.py` | Fetches the forecast and summarises morning, afternoon and evening |
 | `wardrobe.py` | Stores clothing items, photos and saved settings in the `data` folder |
 | `ollama_client.py` | Talks to the local Ollama server |
-| `tagger.py` | Asks a vision model to describe a clothing photo and checks its answer |
+| `tagger.py` | Asks a vision model to describe a clothing photo, including its style, and checks its answer |
 | `recommender.py` | Asks a text model for a layered outfit and checks it against the wardrobe |
+| `style.py` | Fixed rules for colour, pattern and formality, and the swaps that fix a clash |
 | `tests\` | Unit tests, plus app-level tests that run the real screen with fake services |
 | `tools\check.cmd` | One command to verify the project |

@@ -214,7 +214,87 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(result.warnings[0]), recommender.MAX_WARNING_LENGTH)
 
 
+def styled(item_id, name, category, colour, pattern="Solid", formality=2, warmth=2):
+    return wardrobe.Item(item_id, name, category, warmth, False, None, "2026-11-11", "", colour, pattern, formality)
+
+
+RED_TEE = styled(11, "Red tee", "Top", "Red")
+WHITE_TEE = styled(12, "White tee", "Top", "White")
+YELLOW_SHORTS = styled(13, "Yellow shorts", "Bottom", "Yellow")
+CLASHING_ANSWER = {
+    "summary": "A warm day, so the red tee and yellow shorts are enough.",
+    "outfit": [
+        piece(11, "tee", "Top", reason="Light for the heat."),
+        piece(13, "shorts", "Bottom", reason="Pairs with the Red tee on a hot day."),
+        piece(None, "Any sun hat", "Accessory", ["Afternoon"], reason="Shade at midday."),
+    ],
+    "warnings": ["Take the Red Tee off the line before the evening rain."],
+}
+
+
+class StyleTests(unittest.TestCase):
+    def test_prompt_lists_style_details_and_guesses_colour_from_the_name(self):
+        items = [styled(3, "Rain shell", "Outerwear", "Navy", "Striped", 1), *ITEMS[:1]]
+        prompt = recommender.build_prompt(FORECAST, weather.Units(), items, [])
+        self.assertIn("| water resistant | suits | colour | pattern | formality", prompt)
+        self.assertIn("3 | Rain shell | Outerwear | 2 | no | not stated | Navy | Striped | Sporty", prompt)
+        self.assertIn("1 | White tee | Top | 2 | no | not stated | White | unknown | unknown", prompt)
+        self.assertIn("prefer ones that look good together", prompt)
+
+    def test_outfit_that_already_works_is_returned_untouched(self):
+        result = parse(GOOD_ANSWER)
+        self.assertIs(recommender.restyle(result, ITEMS), result)
+
+    def test_clashing_piece_is_swapped_for_an_equivalent_one(self):
+        items = [RED_TEE, WHITE_TEE, YELLOW_SHORTS]
+        result = recommender.restyle(parse(CLASHING_ANSWER, items=items), items)
+        self.assertEqual([p.name for p in result.pieces], ["White tee", "Yellow shorts", "Any sun hat"])
+        tee, shorts, hat = result.pieces
+        self.assertEqual(tee.item, WHITE_TEE)
+        self.assertEqual(tee.wear_when, tuple(PERIODS))
+        self.assertEqual(
+            tee.reason, "Chosen over Red tee: it suits the same weather and goes better with the rest of the outfit."
+        )
+        self.assertEqual((hat.item, hat.wear_when, hat.reason), (None, ("Afternoon",), "Shade at midday."))
+        # Nothing the model wrote still talks about the piece that was dropped.
+        self.assertEqual(result.summary, "A warm day, so the White tee and yellow shorts are enough.")
+        self.assertEqual(shorts.reason, "Pairs with the White tee on a hot day.")
+        self.assertEqual(result.warnings, ("Take the White tee off the line before the evening rain.",))
+
+    def test_swap_text_stays_within_the_length_limits(self):
+        long_name = "Red " + "x" * 76
+        items = [styled(11, long_name, "Top", "Red"), styled(12, "White " + "y" * 74, "Top", "White"), YELLOW_SHORTS]
+        answer = dict(CLASHING_ANSWER, summary=" ".join([long_name] * 4), warnings=[" ".join([long_name] * 3)])
+        result = recommender.restyle(parse(answer, items=items), items)
+        self.assertLessEqual(len(result.summary), recommender.MAX_SUMMARY_LENGTH)
+        self.assertLessEqual(len(result.warnings[0]), recommender.MAX_WARNING_LENGTH)
+        self.assertLessEqual(len(result.pieces[0].reason), recommender.MAX_REASON_LENGTH)
+
+    def test_name_inside_a_longer_word_is_not_replaced(self):
+        items = [styled(11, "Red", "Top", "Red"), styled(12, "White", "Top", "White"), YELLOW_SHORTS]
+        answer = dict(CLASHING_ANSWER, summary="Prepared for heat: the red top it is.", warnings=[])
+        result = recommender.restyle(parse(answer, items=items), items)
+        self.assertEqual(result.summary, "Prepared for heat: the White top it is.")
+
+    def test_clash_with_no_equivalent_item_is_kept(self):
+        items = [RED_TEE, YELLOW_SHORTS, styled(14, "White parka", "Outerwear", "White", warmth=5)]
+        result = parse(CLASHING_ANSWER, items=items)
+        self.assertIs(recommender.restyle(result, items), result)
+
+    def test_restyled_outfit_survives_being_saved_and_reloaded(self):
+        items = [RED_TEE, WHITE_TEE, YELLOW_SHORTS]
+        result = recommender.restyle(parse(CLASHING_ANSWER, items=items), items)
+        saved = json.loads(json.dumps(recommender.as_answer(result)))
+        self.assertEqual(parse(saved, items=items), result)
+
+
 class RecommendTests(unittest.TestCase):
+    def test_fresh_recommendation_is_restyled(self):
+        items = [RED_TEE, WHITE_TEE, YELLOW_SHORTS]
+        with mock.patch("ollama_client.requests.request", return_value=self.fake_chat(CLASHING_ANSWER)):
+            result = recommender.recommend(FORECAST, weather.Units(), items, MODEL)
+        self.assertEqual([p.name for p in result.pieces], ["White tee", "Yellow shorts", "Any sun hat"])
+
     def fake_chat(self, answer):
         fake = mock.Mock()
         fake.status_code = 200

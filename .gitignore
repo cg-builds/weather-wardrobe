@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 # Local user data (added in later milestones)
 data/
+# Sample clothing photos for trying the app by hand, kept off GitHub
+tests/images/

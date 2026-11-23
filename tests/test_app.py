@@ -4,6 +4,7 @@ Uses Streamlit's own test harness. The weather service and Ollama are faked, and
 test gets its own temporary data folder.
 """
 
+import base64
 import json
 import logging
 import sys
@@ -40,6 +41,28 @@ GENERIC_OUTFIT = {
     ],
     "warnings": [],
 }
+# A real one pixel PNG, because the wardrobe grid draws each saved photo.
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+VISION_MODEL = {"eyes:1b": ["completion", "vision"]}
+TAG = {
+    "is_clothing": True,
+    "name": "Navy rain jacket",
+    "category": "Outerwear",
+    "warmth_rating": 3,
+    "water_resistant": True,
+    "weather_suitability": "Wet days",
+    "colour": "Navy",
+    "pattern": "Solid",
+    "formality": 1,
+}
+
+
+def outfit_of(*pieces):
+    """A model answer that picks the given (item id, category) pairs for the whole day."""
+    outfit = [{"item_id": i, "name": "x", "category": c, "wear_when": [], "reason": "Fits."} for i, c in pieces]
+    return {"summary": "Dressed for the day.", "outfit": outfit, "warnings": []}
 
 
 def json_response(data, status=200):
@@ -293,6 +316,101 @@ class WardrobeTabTests(AppTestCase):
         app = submit.click().run()
         self.assertIn("Give the item a name.", self.texts(app.error))
         self.assertEqual(wardrobe.list_items(), [])
+
+
+class StyleTests(AppTestCase):
+    def test_add_an_item_with_style_by_hand(self):
+        self.ollama_is_down()
+        app = self.open_app()
+        app.text_input(key="add_name_0").set_value("Striped shirt")
+        app.selectbox(key="add_0_colour").set_value("Navy")
+        app.selectbox(key="add_0_pattern").set_value("Striped")
+        app.selectbox(key="add_0_formality").set_value(3)
+        (submit,) = [b for b in app.button if b.label == "Add to wardrobe"]
+        app = submit.click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        (item,) = wardrobe.list_items()
+        self.assertEqual((item.colour, item.pattern, item.formality), ("Navy", "Striped", 3))
+        self.assertIn("Style: Navy, striped, smart casual", self.texts(app.caption))
+
+    def test_style_can_be_set_later_on_an_existing_item(self):
+        self.ollama_is_down()
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        app = self.open_app()
+        self.assertIn("Style: not set", self.texts(app.caption))
+        app.selectbox(key="style_1___0_colour").set_value("Grey")
+        app.selectbox(key="style_1___0_pattern").set_value("Solid")
+        app.selectbox(key="style_1___0_formality").set_value(2)
+        app = app.button(key="save_style_1___0").click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertIn('Updated the style of "Grey hoodie".', self.texts(app.success))
+        self.assertEqual(wardrobe.list_items()[0].style_label, "Grey, solid, casual")
+        self.assertIn("Style: Grey, solid, casual", self.texts(app.caption))
+        # The dropdowns now start from the saved values.
+        self.assertEqual(app.selectbox(key="style_1_Grey_Solid_2_colour").value, "Grey")
+
+    def test_missing_style_is_filled_in_from_saved_photos(self):
+        wardrobe.add_item("Rain jacket", "Outerwear", 3, True, TINY_PNG)
+        wardrobe.add_item("Work jacket", "Outerwear", 3, False, TINY_PNG, colour="Black")
+        wardrobe.add_item("No photo tee", "Top", 2, False)
+        wardrobe.add_item("Done tee", "Top", 2, False, TINY_PNG, colour="White", pattern="Solid", formality=2)
+        fake = self.use_ollama(FakeOllama(models=VISION_MODEL, answer=TAG))
+        app = self.click(self.open_app(), "Fill in style details from photos (2)")
+        self.assertEqual(fake.chats, 2)
+        self.assertIn("Style details are now complete for 2 of 2 items.", self.texts(app.success))
+        by_name = {item.name: item.style_label for item in wardrobe.list_items()}
+        self.assertEqual(by_name["Rain jacket"], "Navy, solid, sporty")
+        self.assertEqual(by_name["Work jacket"], "Black, solid, sporty")  # the colour set by hand is kept
+        self.assertEqual(by_name["No photo tee"], "")
+        self.assertFalse(any(b.label.startswith("Fill in style details") for b in app.button))
+
+    def test_photos_that_cannot_be_read_are_reported_and_left_as_they_were(self):
+        wardrobe.add_item("Rain jacket", "Outerwear", 3, True, TINY_PNG)
+        self.use_ollama(FakeOllama(models=VISION_MODEL, chat_error="out of memory"))
+        app = self.click(self.open_app(), "Fill in style details from photos (1)")
+        self.assertIn(
+            "Style details are now complete for 0 of 1 items. Set the rest by hand with the Style button on each item.",
+            self.texts(app.success),
+        )
+        self.assertEqual(wardrobe.list_items()[0].style_label, "")
+
+    def test_fill_in_button_needs_a_vision_model(self):
+        wardrobe.add_item("Rain jacket", "Outerwear", 3, True, TINY_PNG)
+        self.use_ollama(FakeOllama())  # a text model only
+        app = self.open_app()
+        self.assertFalse(any(b.label.startswith("Fill in style details") for b in app.button))
+
+    def test_recommendation_says_why_the_colours_work(self):
+        wardrobe.add_item("Red knit", "Mid layer", 4, False, colour="Red", pattern="Solid", formality=2)
+        wardrobe.add_item("White tee", "Top", 2, False)  # colour read from the name
+        wardrobe.add_item("Blue jeans", "Bottom", 3, False)
+        self.use_ollama(FakeOllama(answer=outfit_of((1, "Mid layer"), (2, "Top"), (3, "Bottom"))))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertIn(
+            "**Why it works:** Red is the one accent colour, set against neutral white and denim.", self.shown(app)
+        )
+
+    def test_clashing_piece_is_swapped_and_the_swap_is_explained(self):
+        wardrobe.add_item("Red tee", "Top", 2, False)
+        wardrobe.add_item("White tee", "Top", 2, False)
+        wardrobe.add_item("Yellow shorts", "Bottom", 2, False)
+        self.use_ollama(FakeOllama(answer=outfit_of((1, "Top"), (3, "Bottom"))))
+        shown = self.shown(self.click(self.open_app(), "Recommend an outfit"))
+        # The plan for the day lists pieces as bullets. The wardrobe grid below it still shows every item.
+        self.assertIn("- White tee", shown)
+        self.assertNotIn("- Red tee", shown)
+        self.assertIn("Chosen over Red tee: it suits the same weather", shown)
+        self.assertNotIn("Style note:", shown)
+
+    def test_clash_that_cannot_be_fixed_is_pointed_out(self):
+        wardrobe.add_item("Red tee", "Top", 2, False)
+        wardrobe.add_item("Yellow shorts", "Bottom", 2, False)
+        self.use_ollama(FakeOllama(answer=outfit_of((1, "Top"), (2, "Bottom"))))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertIn(
+            "Style note: Red and yellow are hard to wear together (Red tee, Yellow shorts).", self.texts(app.info)
+        )
+        self.assertNotIn("Why it works", self.shown(app))
 
 
 if __name__ == "__main__":
