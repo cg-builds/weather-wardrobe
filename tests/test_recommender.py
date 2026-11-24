@@ -105,6 +105,26 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(piece_schema["wear_when"]["items"]["enum"], ["Morning", "Evening"])
         self.assertEqual(piece_schema["category"]["enum"], list(wardrobe.CATEGORIES))
 
+    def test_no_occasion_and_no_adjustment_add_nothing(self):
+        self.assertNotIn("OCCASION", self.prompt)
+        self.assertNotIn("runs cold", self.prompt)
+        self.assertNotIn("runs warm", self.prompt)
+
+    def test_occasion_asks_for_its_formality(self):
+        prompt = recommender.build_prompt(FORECAST, weather.Units(), ITEMS, self.alerts, "Work")
+        self.assertIn(
+            "OCCASION: Work. Every piece except outerwear and accessories should be smart casual to business in formality.",
+            prompt,
+        )
+
+    def test_feels_like_adjustment_is_explained(self):
+        cold = weather.personalise(FORECAST, -2)
+        prompt = recommender.build_prompt(cold, weather.Units(), ITEMS, self.alerts)
+        self.assertIn("feels like 4°C", prompt)  # the morning feels like 6.5°C, minus 2
+        self.assertIn("This person runs cold, so every feels like value above is already 2°C lower", prompt)
+        warm = recommender.build_prompt(weather.personalise(FORECAST, 3), weather.Units(imperial=True), ITEMS, [])
+        self.assertIn("This person runs warm, so every feels like value above is already 5°F higher", warm)
+
 
 class ParseTests(unittest.TestCase):
     def test_good_answer(self):

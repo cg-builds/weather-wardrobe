@@ -5,6 +5,7 @@ test gets its own temporary data folder.
 """
 
 import base64
+import hashlib
 import json
 import logging
 import sys
@@ -59,6 +60,12 @@ TAG = {
 }
 
 
+def edit_key(index=0):
+    """The widget key prefix of an item's edit form, as app.edit_key() makes it."""
+    item = wardrobe.list_items()[index]
+    return f"edit_{item.id}_{hashlib.sha256(repr(item).encode('utf-8')).hexdigest()[:8]}"
+
+
 def outfit_of(*pieces):
     """A model answer that picks the given (item id, category) pairs for the whole day."""
     outfit = [{"item_id": i, "name": "x", "category": c, "wear_when": [], "reason": "Fits."} for i, c in pieces]
@@ -101,6 +108,7 @@ class FakeOllama:
         self.answer = answer
         self.chat_error = chat_error
         self.chats = 0
+        self.prompt = ""  # the last prompt sent to the model
 
     def __call__(self, method, url, json=None, timeout=None):
         if url.endswith("/api/tags"):
@@ -108,6 +116,7 @@ class FakeOllama:
         if url.endswith("/api/show"):
             return json_response({"capabilities": self.models[json["model"]]})
         self.chats += 1
+        self.prompt = json["messages"][0]["content"]
         if self.chat_error:
             return json_response({"error": self.chat_error}, status=500)
         return json_response({"message": {"content": globals()["json"].dumps(self.answer)}})
@@ -338,16 +347,17 @@ class StyleTests(AppTestCase):
         wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
         app = self.open_app()
         self.assertIn("Style: not set", self.texts(app.caption))
-        app.selectbox(key="style_1___0_colour").set_value("Grey")
-        app.selectbox(key="style_1___0_pattern").set_value("Solid")
-        app.selectbox(key="style_1___0_formality").set_value(2)
-        app = app.button(key="save_style_1___0").click().run()
+        key = edit_key()
+        app.selectbox(key=f"{key}_colour").set_value("Grey")
+        app.selectbox(key=f"{key}_pattern").set_value("Solid")
+        app.selectbox(key=f"{key}_formality").set_value(2)
+        app = app.button(key=f"{key}_save").click().run()
         self.assertEqual([str(e.value) for e in app.exception], [])
-        self.assertIn('Updated the style of "Grey hoodie".', self.texts(app.success))
+        self.assertIn('Saved "Grey hoodie".', self.texts(app.success))
         self.assertEqual(wardrobe.list_items()[0].style_label, "Grey, solid, casual")
         self.assertIn("Style: Grey, solid, casual", self.texts(app.caption))
-        # The dropdowns now start from the saved values.
-        self.assertEqual(app.selectbox(key="style_1_Grey_Solid_2_colour").value, "Grey")
+        # The form now starts from the saved values.
+        self.assertEqual(app.selectbox(key=f"{edit_key()}_colour").value, "Grey")
 
     def test_missing_style_is_filled_in_from_saved_photos(self):
         wardrobe.add_item("Rain jacket", "Outerwear", 3, True, TINY_PNG)
@@ -369,7 +379,7 @@ class StyleTests(AppTestCase):
         self.use_ollama(FakeOllama(models=VISION_MODEL, chat_error="out of memory"))
         app = self.click(self.open_app(), "Fill in style details from photos (1)")
         self.assertIn(
-            "Style details are now complete for 0 of 1 items. Set the rest by hand with the Style button on each item.",
+            "Style details are now complete for 0 of 1 items. Set the rest by hand with the Edit button on each item.",
             self.texts(app.success),
         )
         self.assertEqual(wardrobe.list_items()[0].style_label, "")
@@ -411,6 +421,130 @@ class StyleTests(AppTestCase):
             "Style note: Red and yellow are hard to wear together (Red tee, Yellow shorts).", self.texts(app.info)
         )
         self.assertNotIn("Why it works", self.shown(app))
+
+
+class EditTests(AppTestCase):
+    def test_every_detail_of_an_item_can_be_changed(self):
+        self.ollama_is_down()
+        wardrobe.add_item("Grey hoodie", "Top", 2, False, TINY_PNG)
+        app = self.open_app()
+        key = edit_key()
+        app.text_input(key=f"{key}_name").set_value("Navy rain jacket")
+        app.selectbox(key=f"{key}_category").set_value("Outerwear")
+        app.select_slider(key=f"{key}_warmth").set_value(3)
+        app.checkbox(key=f"{key}_water").check()
+        app.text_input(key=f"{key}_suitability").set_value("Wet days")
+        app.selectbox(key=f"{key}_colour").set_value("Navy")
+        app = app.button(key=f"{key}_save").click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertIn('Saved "Navy rain jacket".', self.texts(app.success))
+        (item,) = wardrobe.list_items()
+        self.assertEqual(
+            (item.name, item.category, item.warmth_rating, item.water_resistant, item.weather_suitability, item.colour),
+            ("Navy rain jacket", "Outerwear", 3, True, "Wet days", "Navy"),
+        )
+        self.assertIsNotNone(wardrobe.image_file(item))  # the photo is kept
+        self.assertIn("**Navy rain jacket**", self.shown(app))
+
+    def test_bad_edit_is_rejected_with_a_message(self):
+        self.ollama_is_down()
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        app = self.open_app()
+        key = edit_key()
+        app.text_input(key=f"{key}_name").set_value("   ")
+        app = app.button(key=f"{key}_save").click().run()
+        self.assertIn("Give the item a name.", self.texts(app.error))
+        self.assertEqual(wardrobe.list_items()[0].name, "Grey hoodie")
+
+
+class OccasionTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        wardrobe.add_item("Grey hoodie", "Mid layer", 3, False, colour="Grey", pattern="Solid", formality=1)
+        wardrobe.add_item("Navy knit", "Mid layer", 3, False, colour="Navy", pattern="Solid", formality=3)
+        self.fake = self.use_ollama(FakeOllama(answer=outfit_of((1, "Mid layer"))))
+
+    def test_no_occasion_is_picked_at_first(self):
+        app = self.open_app()
+        self.assertEqual(app.segmented_control(key="occasion").value, "Anything")
+        app = self.click(app, "Recommend an outfit")
+        self.assertNotIn("OCCASION", self.fake.prompt)
+        self.assertIn("- Grey hoodie", self.shown(app))
+
+    def test_work_swaps_the_sporty_piece_and_is_remembered(self):
+        app = self.open_app()
+        app = app.segmented_control(key="occasion").set_value("Work").run()
+        app = self.click(app, "Recommend an outfit")
+        self.assertIn("OCCASION: Work.", self.fake.prompt)
+        shown = self.shown(app)
+        self.assertIn("- Navy knit", shown)
+        self.assertNotIn("- Grey hoodie", shown)
+        self.assertIn("Chosen over Grey hoodie: it suits the same weather and goes better with the occasion", shown)
+        self.assertEqual(wardrobe.get_setting("occasion"), "Work")
+
+        reopened = self.open_app()  # a brand new browser session
+        self.assertEqual(reopened.segmented_control(key="occasion").value, "Work")
+        self.assertIn("- Navy knit", self.shown(reopened))
+        self.assertEqual(self.fake.chats, 1)
+
+    def test_changing_the_occasion_asks_for_a_new_outfit(self):
+        app = self.click(self.open_app(), "Recommend an outfit")
+        app = app.segmented_control(key="occasion").set_value("Gym").run()
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+
+
+class FeelTests(AppTestCase):
+    def test_runs_cold_adjusts_feels_like_and_the_prompt(self):
+        fake = self.use_ollama(FakeOllama(answer=GENERIC_OUTFIT))
+        app = self.open_app()
+        app = app.select_slider(key="feel_offset").set_value(-2).run()
+        self.assertIn(
+            "Feels like values are adjusted for you: 2°C colder than the forecast. Change this in the sidebar.",
+            self.texts(app.caption),
+        )
+        feels = [metric.value for metric in app.metric if metric.label == "Feels like"]
+        self.assertEqual(feels[0], "1°C")  # the morning feels like 3°C, minus 2
+        self.assertEqual(wardrobe.get_setting("feel_offset"), "-2")
+        self.click(app, "Recommend an outfit")
+        self.assertIn("This person runs cold", fake.prompt)
+        self.assertEqual(self.open_app().select_slider(key="feel_offset").value, -2)
+
+    def test_damaged_saved_adjustment_falls_back_to_none(self):
+        self.ollama_is_down()
+        wardrobe.set_setting("feel_offset", "lots")
+        app = self.open_app()
+        self.assertEqual(app.select_slider(key="feel_offset").value, 0)
+        self.assertFalse(any("adjusted for you" in text for text in self.texts(app.caption)))
+
+    def test_too_cold_nudges_the_adjustment_and_asks_for_a_new_outfit(self):
+        self.use_ollama(FakeOllama(answer=GENERIC_OUTFIT))
+        app = self.click(self.click(self.open_app(), "Recommend an outfit"), "Too cold")
+        self.assertIn(
+            "Noted. Outfits are now picked for weather that feels 1°C colder. Ask for a new outfit to use it.",
+            self.texts(app.success),
+        )
+        self.assertEqual(app.select_slider(key="feel_offset").value, -1)
+        self.assertEqual(wardrobe.get_setting("feel_offset"), "-1")
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+
+    def test_too_warm_at_the_limit_says_so(self):
+        self.use_ollama(FakeOllama(answer=GENERIC_OUTFIT))
+        wardrobe.set_setting("feel_offset", "5")
+        app = self.click(self.click(self.open_app(), "Recommend an outfit"), "Too warm")
+        self.assertIn("The adjustment is already at its limit: 5°C warmer.", self.texts(app.success))
+        self.assertEqual(wardrobe.get_setting("feel_offset"), "5")
+
+    def test_just_right_keeps_the_outfit_and_hides_the_question(self):
+        fake = self.use_ollama(FakeOllama(answer=GENERIC_OUTFIT))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertIn("**Wore it? How did it feel?**", self.shown(app))
+        app = self.click(app, "Just right")
+        self.assertIn("Good to hear. Outfits stay matched to how the weather feels to you now.", self.texts(app.success))
+        self.assertIn("General advice for a cool day.", self.shown(app))
+        self.assertNotIn("Too cold", [b.label for b in app.button])
+        reopened = self.open_app()
+        self.assertNotIn("Too cold", [b.label for b in reopened.button])
+        self.assertEqual(fake.chats, 1)
 
 
 if __name__ == "__main__":

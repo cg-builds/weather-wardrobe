@@ -9,6 +9,11 @@ All AI runs locally through Ollama, so your wardrobe photos never leave your com
 - Get a layered outfit from your own clothes, with a plan for each part of the day.
 - Outfits are matched on looks too. Each item has a colour, a pattern and a formality,
   and fixed style rules swap out pieces that clash for ones that do the same job.
+- Say what the day is for (work, casual, gym or going out) and pieces too casual or
+  too dressy for it are swapped out.
+- Tell it if you run cold or warm. Outfits are picked for how the weather feels to you,
+  and a quick "too cold / just right / too warm" after wearing one tunes it over time.
+- Fix any detail of an item later with its Edit button.
 - No clothes added yet, or nothing suitable? You still get general advice
   ("Any light waterproof jacket").
 
@@ -46,9 +51,26 @@ app, and close it to stop the app.
 1. Type your city in the sidebar to see the day's weather.
 2. In the Wardrobe tab, add your clothes. Upload a photo and the details fill themselves
    in. Check them, then click "Add to wardrobe".
-3. Back on the Forecast tab, click "Recommend an outfit".
+3. Back on the Forecast tab, pick what today is for, then click "Recommend an outfit".
+4. After wearing it, say whether it felt too cold, just right or too warm. Each answer
+   moves the "How the weather feels to you" slider in the sidebar by one degree. You can
+   also set that slider yourself.
 
-The app remembers your city, your settings and the day's recommendation.
+The app remembers your city, your settings, how you feel the weather and the day's
+recommendation.
+
+## What the occasions mean
+
+| Occasion | Formality it asks for |
+| --- | --- |
+| Anything | No preference, only the look and the weather count |
+| Casual | Casual to smart casual |
+| Work | Smart casual to business |
+| Gym | Sporty to casual |
+| Going out | Smart casual to business |
+
+Outerwear and accessories are not judged on the occasion, so a sporty rain shell over
+work clothes is fine. The ranges are in the `OCCASIONS` table at the top of `style.py`.
 
 ## How outfits are matched on looks
 
@@ -69,7 +91,7 @@ not laws of taste, and the tables at the top of `style.py` are easy to adjust.
 
 Items added before this feature have no style details yet. In the Wardrobe tab, click
 "Fill in style details from photos" to have the vision model read the saved photos, or
-use the Style button on an item to set them by hand. Until then, a colour word in the
+use the Edit button on an item to set them by hand. Until then, a colour word in the
 item's name ("Navy rain jacket") is used as its colour.
 
 ## If something is not working

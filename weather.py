@@ -6,7 +6,7 @@ so thresholds and maths only ever deal with one unit system.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 
 import requests
@@ -35,6 +35,9 @@ RAIN_ALERT_PERCENT = 50
 RAIN_ALERT_MM = 1.0
 WIND_ALERT_KMH = 30.0
 GUST_ALERT_KMH = 50.0
+
+# How far "feels like" may be shifted for someone who runs cold (negative) or warm (positive).
+MAX_FEEL_OFFSET_C = 5
 
 # WMO weather interpretation codes used by Open-Meteo.
 WMO_CODES = {
@@ -144,6 +147,7 @@ class DayForecast:
     day: date
     periods: tuple[Period, ...]
     hourly: tuple[HourPoint, ...]
+    feel_offset: float = 0.0  # already added to every feels like value, see personalise()
 
     @property
     def temp_min(self) -> float:
@@ -287,6 +291,23 @@ def parse_day(payload: dict, day: date) -> DayForecast:
         if row["temperature_2m"] is not None
     )
     return DayForecast(day=day, periods=tuple(periods), hourly=hourly)
+
+
+def personalise(forecast: DayForecast, offset_c: float) -> DayForecast:
+    """The forecast as it feels to one person: offset_c is added to every feels like value.
+
+    Negative means the person runs cold. Real temperatures, rain and wind are unchanged,
+    so the alerts stay the same. Raises WeatherError if the offset is out of range.
+    """
+    if isinstance(offset_c, bool) or not isinstance(offset_c, (int, float)) or abs(offset_c) > MAX_FEEL_OFFSET_C:
+        raise WeatherError(f"The feels like adjustment must be between -{MAX_FEEL_OFFSET_C} and {MAX_FEEL_OFFSET_C}°C.")
+    shift = offset_c - forecast.feel_offset  # personalising twice never adds up
+    return replace(
+        forecast,
+        periods=tuple(replace(period, feels_like=period.feels_like + shift) for period in forecast.periods),
+        hourly=tuple(replace(point, feels_like=point.feels_like + shift) for point in forecast.hourly),
+        feel_offset=float(offset_c),
+    )
 
 
 def build_alerts(forecast: DayForecast, units: Units) -> list[str]:

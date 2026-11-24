@@ -147,5 +147,39 @@ class NetworkTests(unittest.TestCase):
         get.assert_not_called()
 
 
+class PersonaliseTests(unittest.TestCase):
+    def setUp(self):
+        self.forecast = weather.parse_day(make_payload(swing_temps, rain_hours=range(17, 23)), DAY)
+
+    def test_feels_like_is_shifted_and_nothing_else(self):
+        cold = weather.personalise(self.forecast, -3)
+        self.assertEqual(cold.feel_offset, -3.0)
+        for before, after in zip(self.forecast.periods, cold.periods):
+            self.assertAlmostEqual(after.feels_like, before.feels_like - 3)
+            self.assertEqual((after.temp_min, after.temp_max, after.rain_chance), (before.temp_min, before.temp_max, before.rain_chance))
+        for before, after in zip(self.forecast.hourly, cold.hourly):
+            self.assertAlmostEqual(after.feels_like, before.feels_like - 3)
+            self.assertEqual(after.temp, before.temp)
+
+    def test_alerts_stay_the_same(self):
+        units = weather.Units()
+        self.assertEqual(weather.build_alerts(weather.personalise(self.forecast, 4), units), weather.build_alerts(self.forecast, units))
+
+    def test_personalising_again_replaces_the_shift_instead_of_adding_to_it(self):
+        twice = weather.personalise(weather.personalise(self.forecast, -2), 1)
+        self.assertEqual(twice.feel_offset, 1.0)
+        self.assertAlmostEqual(twice.periods[0].feels_like, self.forecast.periods[0].feels_like + 1)
+        back = weather.personalise(twice, 0)
+        self.assertEqual(back.feel_offset, 0.0)
+        for before, after in zip(self.forecast.periods, back.periods):
+            self.assertAlmostEqual(after.feels_like, before.feels_like)
+
+    def test_offset_out_of_range_is_rejected(self):
+        for bad in (6, -5.5, True, "2", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(weather.WeatherError):
+                    weather.personalise(self.forecast, bad)
+
+
 if __name__ == "__main__":
     unittest.main()

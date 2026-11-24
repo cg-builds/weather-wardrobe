@@ -175,5 +175,54 @@ class ImproveTests(unittest.TestCase):
         self.assertEqual(style.improve([green_tee, purple_shorts], [green_tee, purple_shorts, orange_tee]), {})
 
 
+HOODIE = item(20, "Grey hoodie", "Mid layer", "Grey", "Solid", 1)
+KNIT = item(21, "Navy knit", "Mid layer", "Navy", "Solid", 3)
+CHINOS = item(22, "Beige chinos", "Bottom", "Beige", "Solid", 3)
+SHELL = item(23, "Black rain shell", "Outerwear", "Black", "Solid", 1, water=True)
+BLAZER = item(24, "Navy blazer", "Mid layer", "Navy", "Solid", 5)
+
+
+class OccasionTests(unittest.TestCase):
+    def test_every_occasion_is_a_valid_formality_range(self):
+        for name, (low, high, phrase) in style.OCCASIONS.items():
+            with self.subTest(occasion=name):
+                self.assertIn(low, wardrobe.FORMALITY_LABELS)
+                self.assertIn(high, wardrobe.FORMALITY_LABELS)
+                self.assertLessEqual(low, high)
+                self.assertTrue(phrase)
+
+    def test_formality_range_in_words(self):
+        self.assertEqual(style.formality_range("Work"), "smart casual to business")
+        self.assertEqual(style.formality_range("Gym"), "sporty to casual")
+        self.assertEqual(style.formality_range(""), "")
+        self.assertEqual(style.formality_range("Wedding"), "")
+
+    def test_no_occasion_judges_only_the_look(self):
+        self.assertEqual(style.review([HOODIE, JEANS]).problems, ())
+        self.assertEqual(style.review([HOODIE, JEANS], "Wedding").problems, ())  # unknown occasions are ignored
+
+    def test_piece_too_casual_for_work_is_pointed_out(self):
+        verdict = style.review([HOODIE, JEANS], "Work")
+        self.assertEqual(
+            verdict.problems,
+            ("Grey hoodie is sporty, too casual for work.", "Blue jeans is casual, too casual for work."),
+        )
+        self.assertEqual(verdict.praise, "")
+
+    def test_piece_too_dressy_for_the_gym_is_pointed_out(self):
+        self.assertEqual(style.review([BLAZER], "Gym").problems, ("Navy blazer is formal, too dressy for the gym.",))
+
+    def test_outerwear_accessories_and_unknown_formality_are_never_judged_on_occasion(self):
+        scarf = item(25, "Wool scarf", "Accessory", "Grey", "Solid", 1)
+        unknown = item(26, "Old tee", "Top", "White", "Solid", 0)
+        self.assertEqual(style.review([KNIT, CHINOS, SHELL, scarf, unknown], "Work").problems, ())
+
+    def test_piece_that_does_not_suit_the_occasion_is_swapped(self):
+        # Each swap does the same job in the weather: same category, no rain protection, warmth 3.
+        pool = [HOODIE, JEANS, KNIT, CHINOS]
+        self.assertEqual(style.improve([HOODIE, JEANS], pool, "Work"), {HOODIE.id: KNIT, JEANS.id: CHINOS})
+        self.assertEqual(style.improve([HOODIE, JEANS], pool), {})  # fine for an ordinary day
+
+
 if __name__ == "__main__":
     unittest.main()

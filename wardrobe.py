@@ -175,18 +175,13 @@ def _check_style(colour: str, pattern: str, formality: int) -> None:
         raise WardrobeError("Pick a formality from the list.")
 
 
-def add_item(
-    name: str,
-    category: str,
-    warmth_rating: int,
-    water_resistant: bool,
-    image_bytes: bytes | None = None,
-    weather_suitability: str = "",
-    colour: str = "",
-    pattern: str = "",
-    formality: int = 0,
-) -> int:
-    """Validate and store a clothing item. Returns the new item's id."""
+def _check_details(name: str, category: str, warmth_rating: int, weather_suitability: str) -> tuple[str, str]:
+    """Raise WardrobeError unless the item's details are valid. Returns the name and
+    weather suitability with surrounding spaces removed."""
+    if not isinstance(name, str):
+        raise WardrobeError("Give the item a name.")
+    if not isinstance(weather_suitability, str):
+        raise WardrobeError("Weather suitability must be text.")
     name = name.strip()
     weather_suitability = weather_suitability.strip()
     if len(weather_suitability) > MAX_SUITABILITY_LENGTH:
@@ -199,6 +194,22 @@ def add_item(
         raise WardrobeError("Pick a category from the list.")
     if isinstance(warmth_rating, bool) or not isinstance(warmth_rating, int) or warmth_rating not in WARMTH_LABELS:
         raise WardrobeError("Warmth must be a whole number from 1 to 5.")
+    return name, weather_suitability
+
+
+def add_item(
+    name: str,
+    category: str,
+    warmth_rating: int,
+    water_resistant: bool,
+    image_bytes: bytes | None = None,
+    weather_suitability: str = "",
+    colour: str = "",
+    pattern: str = "",
+    formality: int = 0,
+) -> int:
+    """Validate and store a clothing item. Returns the new item's id."""
+    name, weather_suitability = _check_details(name, category, warmth_rating, weather_suitability)
     _check_style(colour, pattern, formality)
 
     image_path = _save_image(image_bytes) if image_bytes else None
@@ -215,6 +226,30 @@ def add_item(
     except WardrobeError:
         _remove_image(image_path)  # do not leave an orphan photo behind
         raise
+
+
+def update_item(
+    item_id: int,
+    name: str,
+    category: str,
+    warmth_rating: int,
+    water_resistant: bool,
+    weather_suitability: str = "",
+    colour: str = "",
+    pattern: str = "",
+    formality: int = 0,
+) -> bool:
+    """Change everything about an item except its photo. Returns False if the item does not exist."""
+    name, weather_suitability = _check_details(name, category, warmth_rating, weather_suitability)
+    _check_style(colour, pattern, formality)
+    with _connect() as connection:
+        cursor = connection.execute(
+            "UPDATE clothing_items SET name = ?, category = ?, warmth_rating = ?, water_resistant = ?, "
+            "weather_suitability = ?, colour = ?, pattern = ?, formality = ? WHERE id = ?",
+            (name, category, warmth_rating, int(bool(water_resistant)), weather_suitability)
+            + (colour, pattern, formality, item_id),
+        )
+        return cursor.rowcount > 0
 
 
 def set_style(item_id: int, colour: str, pattern: str, formality: int) -> bool:

@@ -34,6 +34,15 @@ MAX_ACCENT_COLOURS = 2  # colours on top of the neutrals
 MAX_FORMALITY_GAP = 1
 MAX_WARMTH_GAP = 1  # how far a replacement may differ in warmth from the piece it replaces
 
+# What the day is for: the formality range that suits it (see wardrobe.FORMALITY_LABELS),
+# and how to say it in a sentence. "" means no occasion was picked, so any formality is fine.
+OCCASIONS = {
+    "Casual": (2, 3, "a casual day"),
+    "Work": (3, 4, "work"),
+    "Gym": (1, 2, "the gym"),
+    "Going out": (3, 4, "going out"),
+}
+
 # Colour words that may appear in an item's name, for items with no stored colour.
 NAME_WORDS = {colour.lower(): colour for colour in wardrobe.COLOURS} | {
     "gray": "Grey",
@@ -96,7 +105,36 @@ def _accents(items: list[wardrobe.Item]) -> dict[str, wardrobe.Item]:
     return accents
 
 
-def _weighted_problems(items: list[wardrobe.Item]) -> list[tuple[int, str]]:
+def _dressed(items: list[wardrobe.Item]) -> list[wardrobe.Item]:
+    """Pieces whose formality is known and counts. Outerwear is skipped: a sporty rain shell
+    over a smart shirt is normal."""
+    return [item for item in items if item.category != "Outerwear" and item.formality in wardrobe.FORMALITY_LABELS]
+
+
+def formality_range(occasion: str) -> str:
+    """The formality that suits an occasion in words, for example "smart casual to business". "" if none."""
+    if occasion not in OCCASIONS:
+        return ""
+    low, high, _ = OCCASIONS[occasion]
+    return " to ".join(dict.fromkeys(wardrobe.FORMALITY_LABELS[level].lower() for level in (low, high)))
+
+
+def _occasion_problems(items: list[wardrobe.Item], occasion: str) -> list[tuple[int, str]]:
+    """Pieces too casual or too dressy for the occasion, as (how bad, sentence)."""
+    if occasion not in OCCASIONS:
+        return []
+    low, high, phrase = OCCASIONS[occasion]
+    found = []
+    for item in _dressed(items):
+        label = wardrobe.FORMALITY_LABELS[item.formality].lower()
+        if item.formality < low:
+            found.append((2 * (low - item.formality), f"{item.name} is {label}, too casual for {phrase}."))
+        elif item.formality > high:
+            found.append((2 * (item.formality - high), f"{item.name} is {label}, too dressy for {phrase}."))
+    return found
+
+
+def _weighted_problems(items: list[wardrobe.Item], occasion: str = "") -> list[tuple[int, str]]:
     """What breaks the rules, as (how bad, sentence). Unknown details never count as a problem."""
     worn = _looked_at(items)
     found: list[tuple[int, str]] = []
@@ -117,10 +155,7 @@ def _weighted_problems(items: list[wardrobe.Item]) -> list[tuple[int, str]]:
         both = "both" if len(patterned) == 2 else "all"
         found.append((2 * (len(patterned) - 1), f"{names} are {both} patterned and compete with each other."))
 
-    # Outerwear is skipped here: a sporty rain shell over a smart shirt is normal.
-    dressed = [
-        item for item in worn if item.category != "Outerwear" and item.formality in wardrobe.FORMALITY_LABELS
-    ]
+    dressed = _dressed(worn)
     if dressed:
         low = min(dressed, key=lambda item: item.formality)
         high = max(dressed, key=lambda item: item.formality)
@@ -133,7 +168,7 @@ def _weighted_problems(items: list[wardrobe.Item]) -> list[tuple[int, str]]:
                     f"{low.name} is {low_label} and {high.name} is {high_label}, a big jump in formality.",
                 )
             )
-    return found
+    return found + _occasion_problems(worn, occasion)
 
 
 def _praise(items: list[wardrobe.Item]) -> str:
@@ -155,14 +190,14 @@ def _praise(items: list[wardrobe.Item]) -> str:
     return f"{_colours(accents)} are a relaxed pair, because {easy.lower()} sits well next to most colours."
 
 
-def review(items: list[wardrobe.Item]) -> Verdict:
-    """Judge how well the pieces of one outfit go together."""
-    problems = tuple(sentence for _, sentence in _weighted_problems(items))
+def review(items: list[wardrobe.Item], occasion: str = "") -> Verdict:
+    """Judge how well the pieces of one outfit go together, and with the occasion if one is given."""
+    problems = tuple(sentence for _, sentence in _weighted_problems(items, occasion))
     return Verdict(problems, "" if problems else _praise(items))
 
 
-def _penalty(items: list[wardrobe.Item]) -> int:
-    return sum(weight for weight, _ in _weighted_problems(items))
+def _penalty(items: list[wardrobe.Item], occasion: str) -> int:
+    return sum(weight for weight, _ in _weighted_problems(items, occasion))
 
 
 def _same_job(candidate: wardrobe.Item, piece: wardrobe.Item) -> bool:
@@ -183,22 +218,23 @@ def _known_as_well(candidate: wardrobe.Item, piece: wardrobe.Item) -> bool:
     return all(their_detail or not our_detail for our_detail, their_detail in zip(ours, theirs))
 
 
-def improve(outfit: list[wardrobe.Item], pool: list[wardrobe.Item]) -> dict[int, wardrobe.Item]:
+def improve(outfit: list[wardrobe.Item], pool: list[wardrobe.Item], occasion: str = "") -> dict[int, wardrobe.Item]:
     """Swaps that make an outfit look better, as {id of the piece to drop: item to wear instead}.
 
     A replacement always does the same job in the weather as the piece it replaces: same
     category, same rain protection, warmth within one step. An outfit with no problems,
-    or with none that a swap can reduce, is left alone.
+    or with none that a swap can reduce, is left alone. A piece that does not suit the
+    occasion counts as a problem too.
     """
     current = list(outfit)
     for _ in outfit:  # one swap per round, and never more rounds than pieces
-        penalty = _penalty(current)
+        penalty = _penalty(current, occasion)
         if not penalty:
             break
         worn = {item.id for item in current}
         options = [
             (
-                _penalty(current[:index] + [candidate] + current[index + 1 :]),
+                _penalty(current[:index] + [candidate] + current[index + 1 :], occasion),
                 abs(candidate.warmth_rating - original.warmth_rating),
                 index,
                 candidate.id,

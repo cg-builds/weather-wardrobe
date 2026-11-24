@@ -74,9 +74,28 @@ def build_schema(period_names: list[str]) -> dict:
 
 
 def build_prompt(
-    forecast: weather.DayForecast, units: weather.Units, items: list[wardrobe.Item], alerts: list[str]
+    forecast: weather.DayForecast,
+    units: weather.Units,
+    items: list[wardrobe.Item],
+    alerts: list[str],
+    occasion: str = "",
 ) -> str:
     period_names = [period.name for period in forecast.periods]
+    personal_lines = []
+    if forecast.feel_offset:
+        runs = "cold" if forecast.feel_offset < 0 else "warm"
+        direction = "lower" if forecast.feel_offset < 0 else "higher"
+        personal_lines = [
+            f"This person runs {runs}, so every feels like value above is already "
+            f"{units.temp_delta(abs(forecast.feel_offset))} {direction} than the forecast says. Dress for those values."
+        ]
+    occasion_lines = []
+    if occasion in style.OCCASIONS:
+        occasion_lines = [
+            "",
+            f"OCCASION: {occasion}. Every piece except outerwear and accessories should be "
+            f"{style.formality_range(occasion)} in formality.",
+        ]
     weather_lines = [
         f"- {p.name} ({p.hours}): {p.condition}, {units.temp(p.temp_min)} to {units.temp(p.temp_max)}, "
         f"feels like {units.temp(p.feels_like)}, wind {units.speed(p.wind_max)} with gusts {units.speed(p.gust_max)}, "
@@ -100,6 +119,8 @@ def build_prompt(
             *weather_lines,
             f"Day low {units.temp(forecast.temp_min)}, high {units.temp(forecast.temp_max)}, "
             f"swing {units.temp_delta(forecast.swing)}.",
+            *personal_lines,
+            *occasion_lines,
             "",
             "NOTABLE CHANGES during the day:",
             *change_lines,
@@ -204,9 +225,10 @@ def _renamed(text: str, names: dict[str, str], limit: int) -> str:
     return _text(text, limit)
 
 
-def restyle(result: Recommendation, items: list[wardrobe.Item]) -> Recommendation:
-    """Swap pieces that look wrong together for wardrobe items that do the same job in the weather."""
-    swaps = style.improve([piece.item for piece in result.pieces if piece.item], items)
+def restyle(result: Recommendation, items: list[wardrobe.Item], occasion: str = "") -> Recommendation:
+    """Swap pieces that look wrong together, or wrong for the occasion, for wardrobe items
+    that do the same job in the weather."""
+    swaps = style.improve([piece.item for piece in result.pieces if piece.item], items, occasion)
     if not swaps:
         return result
     # The model's own sentences may mention a piece that is no longer in the outfit.
@@ -217,7 +239,8 @@ def restyle(result: Recommendation, items: list[wardrobe.Item]) -> Recommendatio
         if new is None:
             pieces.append(replace(piece, reason=_renamed(piece.reason, names, MAX_REASON_LENGTH)))
             continue
-        reason = f"Chosen over {piece.name}: it suits the same weather and goes better with the rest of the outfit."
+        fits = "the occasion and the rest of the outfit" if occasion in style.OCCASIONS else "the rest of the outfit"
+        reason = f"Chosen over {piece.name}: it suits the same weather and goes better with {fits}."
         pieces.append(Piece(new.name, new.category, piece.wear_when, _text(reason, MAX_REASON_LENGTH), new))
     return Recommendation(
         summary=_renamed(result.summary, names, MAX_SUMMARY_LENGTH),
@@ -231,17 +254,22 @@ def recommend(
     units: weather.Units,
     items: list[wardrobe.Item],
     model: ollama_client.Model,
+    occasion: str = "",
 ) -> Recommendation:
-    """Ask the local model for today's outfit. Raises RecommendationError with a message for the user."""
+    """Ask the local model for today's outfit. Raises RecommendationError with a message for the user.
+
+    occasion is a key of style.OCCASIONS, or "" for none. A forecast made with
+    weather.personalise() is dressed for how the weather feels to this person.
+    """
     period_names = [period.name for period in forecast.periods]
     alerts = weather.build_alerts(forecast, units)
-    prompt = build_prompt(forecast, units, items, alerts)
+    prompt = build_prompt(forecast, units, items, alerts, occasion)
     context = LONG_PROMPT_CONTEXT if len(prompt) > LONG_PROMPT_CHARACTERS else None
     try:
         answer = ollama_client.chat_json(model, prompt, build_schema(period_names), context_size=context)
     except ollama_client.OllamaError as exc:
         raise RecommendationError(str(exc)) from exc
-    return restyle(parse_recommendation(answer, items, period_names, alerts), items)
+    return restyle(parse_recommendation(answer, items, period_names, alerts), items, occasion)
 
 
 def as_answer(result: Recommendation) -> dict:

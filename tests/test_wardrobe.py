@@ -176,6 +176,49 @@ class StyleTests(WardrobeTestCase):
         self.assertEqual(wardrobe.list_items()[0].colour, "Red")
         self.assertFalse(wardrobe.set_style(999, "Red", "Solid", 2))
 
+
+class UpdateTests(WardrobeTestCase):
+    def test_update_changes_every_detail_but_keeps_the_photo(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False, PNG)
+        other = wardrobe.add_item("Zip hoodie", "Mid layer", 4, False)
+        photo = next(item.image_path for item in wardrobe.list_items() if item.id == tee)
+        self.assertTrue(
+            wardrobe.update_item(tee, "  Navy rain jacket ", "Outerwear", 3, True, " Wet days ", "Navy", "Solid", 1)
+        )
+        by_id = {item.id: item for item in wardrobe.list_items()}
+        updated = by_id[tee]
+        self.assertEqual(
+            (updated.name, updated.category, updated.warmth_rating, updated.water_resistant, updated.weather_suitability),
+            ("Navy rain jacket", "Outerwear", 3, True, "Wet days"),
+        )
+        self.assertEqual(updated.style_label, "Navy, solid, sporty")
+        self.assertEqual(updated.image_path, photo)
+        self.assertEqual(len(self.stored_images()), 1)
+        self.assertEqual(by_id[other].name, "Zip hoodie")
+
+    def test_update_rejects_bad_details_and_changes_nothing(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        good = ("Tee", "Top", 1, False, "", "", "", 0)
+        bad_cases = {
+            "empty name": ("  ",),
+            "long name": ("x" * (wardrobe.MAX_NAME_LENGTH + 1),),
+            "category": ("Tee", "Hat"),
+            "warmth": ("Tee", "Top", 6),
+            "warmth bool": ("Tee", "Top", True),
+            "suitability": ("Tee", "Top", 1, False, "x" * (wardrobe.MAX_SUITABILITY_LENGTH + 1)),
+            "colour": ("Tee", "Top", 1, False, "", "Turquoise"),
+            "formality": ("Tee", "Top", 1, False, "", "", "", 9),
+        }
+        for case, bad in bad_cases.items():
+            with self.subTest(case=case):
+                with self.assertRaises(wardrobe.WardrobeError):
+                    wardrobe.update_item(tee, *bad, *good[len(bad):])
+        (item,) = wardrobe.list_items()
+        self.assertEqual((item.name, item.category, item.warmth_rating), ("Tee", "Top", 1))
+
+    def test_update_of_a_missing_item_returns_false(self):
+        self.assertFalse(wardrobe.update_item(999, "Tee", "Top", 1, False))
+
     def test_database_from_before_the_style_columns_existed_is_upgraded_in_place(self):
         self.data_dir.mkdir(parents=True)
         old = sqlite3.connect(self.data_dir / wardrobe.DB_NAME)

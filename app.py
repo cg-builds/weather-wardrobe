@@ -22,6 +22,16 @@ GRID_COLUMNS = 3
 COLOUR_CHOICES = ("", *wardrobe.COLOURS)
 PATTERN_CHOICES = ("", *wardrobe.PATTERNS)
 FORMALITY_CHOICES = (0, *wardrobe.FORMALITY_LABELS)
+# Whole degrees Celsius added to "feels like". Negative is for people who run cold.
+FEEL_OFFSETS = tuple(range(-weather.MAX_FEEL_OFFSET_C, weather.MAX_FEEL_OFFSET_C + 1))
+ANY_OCCASION = "Anything"
+OCCASION_CHOICES = (ANY_OCCASION, *style.OCCASIONS)
+# One button per answer to "how did it feel?": label, icon, and the change to the feels like offset.
+FEEL_RATINGS = (
+    ("Too cold", ":material/ac_unit:", -1),
+    ("Just right", ":material/check:", 0),
+    ("Too warm", ":material/sunny:", 1),
+)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -43,8 +53,28 @@ def saved_preferences() -> dict[str, str]:
     """Saved preferences, read once per browser session. Widget defaults must stay
     the same between reruns, or Streamlit would treat them as new widgets."""
     return st.session_state.setdefault(
-        "saved", {key: recall(key) for key in ("city", "imperial", "location", "vision_model", "text_model")}
+        "saved",
+        {
+            key: recall(key)
+            for key in ("city", "imperial", "location", "vision_model", "text_model", "occasion", "feel_offset")
+        },
     )
+
+
+def saved_offset(text: str) -> int:
+    """The saved feels like adjustment, or 0 if it is missing or damaged."""
+    try:
+        value = int(text)
+    except ValueError:
+        return 0
+    return value if value in FEEL_OFFSETS else 0
+
+
+def feel_label(offset: float, units: weather.Units) -> str:
+    """How the weather feels to the user in words, for example "2°C colder"."""
+    if not offset:
+        return "Like the forecast"
+    return f"{units.temp_delta(abs(offset))} {'colder' if offset < 0 else 'warmer'}"
 
 
 def recall(key: str) -> str:
@@ -73,6 +103,11 @@ def show_forecast(location: weather.Location, forecast: weather.DayForecast, uni
     low.metric("Low", units.temp(forecast.temp_min))
     high.metric("High", units.temp(forecast.temp_max))
     swing.metric("Swing", units.temp_delta(forecast.swing))
+    if forecast.feel_offset:
+        st.caption(
+            f"Feels like values are adjusted for you: {feel_label(forecast.feel_offset, units)} "
+            "than the forecast. Change this in the sidebar."
+        )
 
     alerts = weather.build_alerts(forecast, units)
     for alert in alerts:
@@ -116,6 +151,16 @@ def forecast_tab() -> None:
         unit_choice = st.radio("Units", [METRIC_LABEL, IMPERIAL_LABEL], index=int(saved["imperial"] == "1"))
         units = weather.Units(imperial=unit_choice == IMPERIAL_LABEL)
         remember("imperial", "1" if units.imperial else "0")
+        st.session_state.setdefault("feel_offset", saved_offset(saved["feel_offset"]))
+        offset = st.select_slider(
+            "How the weather feels to you",
+            options=FEEL_OFFSETS,
+            format_func=lambda value: feel_label(value, units),
+            key="feel_offset",
+            help="Move left if you are often colder than people around you, right if you are often warmer. "
+            "Outfits are picked for how the weather feels to you.",
+        )
+        remember("feel_offset", str(offset))
         day_choice = st.radio("Day", ["Today", "Tomorrow"], horizontal=True)
 
     if not place:
@@ -140,7 +185,7 @@ def forecast_tab() -> None:
             payload = load_forecast(location.latitude, location.longitude)
             days = weather.available_days(payload)
             day = days[1] if day_choice == "Tomorrow" and len(days) > 1 else days[0]
-            forecast = weather.parse_day(payload, day)
+            forecast = weather.personalise(weather.parse_day(payload, day), offset)
     except weather.WeatherError as error:
         st.error(str(error))
         st.button("Try again")  # failed lookups are never cached, so a rerun retries
@@ -150,13 +195,13 @@ def forecast_tab() -> None:
     recommendation_section(location, forecast, units)
 
 
-def show_recommendation(result: recommender.Recommendation, forecast: weather.DayForecast) -> None:
+def show_recommendation(result: recommender.Recommendation, forecast: weather.DayForecast, occasion: str) -> None:
     period_names = [period.name for period in forecast.periods]
     if result.summary:
         st.write(result.summary)
     for warning in result.warnings:
         st.warning(warning)
-    verdict = style.review([piece.item for piece in result.pieces if piece.item])
+    verdict = style.review([piece.item for piece in result.pieces if piece.item], occasion)
     if verdict.praise:
         st.markdown(f"**Why it works:** {verdict.praise}")
     for problem in verdict.problems:
@@ -188,6 +233,9 @@ def show_recommendation(result: recommender.Recommendation, forecast: weather.Da
 
 def recommendation_section(location: weather.Location, forecast: weather.DayForecast, units: weather.Units) -> None:
     st.subheader("What to wear")
+    message = st.session_state.pop("feel_flash", None)  # set by rate_outfit()
+    if message:
+        st.success(message)
     try:
         items = wardrobe.list_items()
     except wardrobe.WardrobeError as error:
@@ -203,16 +251,35 @@ def recommendation_section(location: weather.Location, forecast: weather.DayFore
     if model is None:
         return
 
-    # A recommendation is kept until the day, place, units, model or wardrobe changes.
+    saved = saved_preferences()["occasion"]
+    st.session_state.setdefault("occasion", saved if saved in style.OCCASIONS else ANY_OCCASION)
+    choice = st.segmented_control(
+        "What is today for?",
+        OCCASION_CHOICES,
+        key="occasion",
+        help="Outfits for work or going out skip sporty pieces, and gym outfits skip dressy ones.",
+    )
+    occasion = choice if choice in style.OCCASIONS else ""  # nothing picked means anything goes
+    remember("occasion", occasion)
+
+    # A recommendation is kept until the day, place, units, feel, occasion, model or wardrobe changes.
     wardrobe_fingerprint = hashlib.sha256(repr(items).encode("utf-8")).hexdigest()
-    key = [location.label, forecast.day.isoformat(), units.imperial, model.name, wardrobe_fingerprint]
+    key = [
+        location.label,
+        forecast.day.isoformat(),
+        units.imperial,
+        model.name,
+        wardrobe_fingerprint,
+        forecast.feel_offset,
+        occasion,
+    ]
     result = saved_recommendation(key, items, forecast, units)
 
     if st.button("Refresh recommendation" if result else "Recommend an outfit", type="secondary" if result else "primary"):
         waiting = f"Choosing an outfit with {model.name}. The first one can take a minute while the model loads."
         with st.spinner(waiting, show_time=True):
             try:
-                result = recommender.recommend(forecast, units, items, model)
+                result = recommender.recommend(forecast, units, items, model, occasion)
             except recommender.RecommendationError as error:
                 st.error(f"{error} Your earlier recommendation is still shown below." if result else str(error))
             else:
@@ -221,7 +288,38 @@ def recommendation_section(location: weather.Location, forecast: weather.DayFore
                 st.rerun()
 
     if result:
-        show_recommendation(result, forecast)
+        show_recommendation(result, forecast, occasion)
+        feel_feedback(key, units)
+
+
+def feel_feedback(key: list, units: weather.Units) -> None:
+    """Buttons to say how the outfit felt, which nudge the feels like adjustment one degree.
+
+    Each recommendation can be rated once. A changed adjustment changes the recommendation
+    key, so that outfit is replaced by the button to ask for a new one.
+    """
+    if recall("rated") == json.dumps(key):
+        return
+    st.markdown("**Wore it? How did it feel?**")
+    row = st.container(horizontal=True)
+    for label, icon, step in FEEL_RATINGS:
+        row.button(label, icon=icon, key=f"feel_{step}", on_click=rate_outfit, args=(step, key, units))
+
+
+def rate_outfit(step: int, key: list, units: weather.Units) -> None:
+    """Button callback: runs before the next run draws the sidebar slider, so it may change its value."""
+    current = st.session_state.get("feel_offset", 0)
+    new = max(min(current + step, FEEL_OFFSETS[-1]), FEEL_OFFSETS[0])
+    remember("rated", json.dumps(key))
+    if step == 0:
+        st.session_state.feel_flash = "Good to hear. Outfits stay matched to how the weather feels to you now."
+    elif new == current:
+        st.session_state.feel_flash = f"The adjustment is already at its limit: {feel_label(new, units)}."
+    else:
+        st.session_state.feel_offset = new
+        remember("feel_offset", str(new))
+        feel = "the forecast as it is" if not new else f"weather that feels {feel_label(new, units)}"
+        st.session_state.feel_flash = f"Noted. Outfits are now picked for {feel}. Ask for a new outfit to use it."
 
 
 def saved_recommendation(
@@ -425,9 +523,57 @@ def fill_in_style(items: list[wardrobe.Item], model: ollama_client.Model) -> Non
         complete += all(new)
     message = f"Style details are now complete for {complete} of {len(items)} items."
     if complete < len(items):
-        message += " Set the rest by hand with the Style button on each item."
+        message += " Set the rest by hand with the Edit button on each item."
     st.session_state.flash = message
     st.rerun()
+
+
+def edit_key(item: wardrobe.Item) -> str:
+    """Widget key prefix for an item's edit form. The saved details are part of it, so the
+    fields start again from the saved values whenever the item changes."""
+    return f"edit_{item.id}_{hashlib.sha256(repr(item).encode('utf-8')).hexdigest()[:8]}"
+
+
+def edit_item_form(item: wardrobe.Item) -> None:
+    """Change any detail of an item except its photo."""
+    key = edit_key(item)
+    with st.form(key, border=False):
+        name = st.text_input("Name", value=item.name, max_chars=wardrobe.MAX_NAME_LENGTH, key=f"{key}_name")
+        category = st.selectbox(
+            "Category",
+            wardrobe.CATEGORIES,
+            index=wardrobe.CATEGORIES.index(item.category) if item.category in wardrobe.CATEGORIES else 0,
+            key=f"{key}_category",
+        )
+        warmth = st.select_slider(
+            "Warmth",
+            options=list(wardrobe.WARMTH_LABELS),
+            value=item.warmth_rating if item.warmth_rating in wardrobe.WARMTH_LABELS else 3,
+            format_func=lambda rating: f"{rating}: {wardrobe.WARMTH_LABELS[rating]}",
+            key=f"{key}_warmth",
+        )
+        water_resistant = st.checkbox("Water resistant", value=item.water_resistant, key=f"{key}_water")
+        suitability = st.text_input(
+            "Weather suitability (optional)",
+            value=item.weather_suitability,
+            max_chars=wardrobe.MAX_SUITABILITY_LENGTH,
+            key=f"{key}_suitability",
+        )
+        colour, pattern, formality = style_inputs(key, [st, st, st], item.colour, item.pattern, item.formality)
+        submitted = st.form_submit_button("Save changes", type="primary", key=f"{key}_save")
+
+    if submitted:
+        try:
+            found = wardrobe.update_item(
+                item.id, name, category, warmth, water_resistant, suitability, colour, pattern, formality
+            )
+        except wardrobe.WardrobeError as error:
+            st.error(str(error))
+        else:
+            st.session_state.flash = (
+                f'Saved "{name.strip()}".' if found else f'"{item.name}" is no longer in your wardrobe.'
+            )
+            st.rerun()
 
 
 def show_item(item: wardrobe.Item) -> None:
@@ -441,19 +587,8 @@ def show_item(item: wardrobe.Item) -> None:
         st.caption(f"Suits: {item.weather_suitability}")
     st.caption(f"Style: {item.style_label or 'not set'}")
 
-    with st.popover("Style"):
-        # The stored values are part of the key, so the dropdowns start again from
-        # the new values whenever the item's style changes.
-        key = f"style_{item.id}_{item.colour}_{item.pattern}_{item.formality}"
-        chosen = style_inputs(key, [st, st, st], item.colour, item.pattern, item.formality)
-        if st.button("Save", key=f"save_{key}", type="primary"):
-            try:
-                wardrobe.set_style(item.id, *chosen)
-            except wardrobe.WardrobeError as error:
-                st.error(str(error))
-            else:
-                st.session_state.flash = f'Updated the style of "{item.name}".'
-                st.rerun()
+    with st.popover("Edit", icon=":material/edit:"):
+        edit_item_form(item)
 
     with st.popover("Delete"):
         st.write(f'Delete "{item.name}"? This cannot be undone.')
