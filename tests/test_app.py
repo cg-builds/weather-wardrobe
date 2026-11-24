@@ -104,14 +104,35 @@ def fake_weather(url, params=None, timeout=None):
 class FakeOllama:
     """Stands in for requests.request as used by ollama_client."""
 
-    def __init__(self, models=None, answer=None, chat_error=None):
+    def __init__(self, models=None, answer=None, chat_error=None, pull_error=None):
         self.models = models if models is not None else TEXT_MODEL
         self.answer = answer
         self.chat_error = chat_error
+        self.pull_error = pull_error
         self.chats = 0
         self.prompt = ""  # the last prompt sent to the model
+        self.pulled = []  # names of models asked for with /api/pull
 
-    def __call__(self, method, url, json=None, timeout=None):
+    def pull(self, name):
+        """A streamed download: progress lines, then success (the model is installed) or an error."""
+        self.pulled.append(name)
+        events = [
+            {"status": "pulling manifest"},
+            {"status": "pulling abc", "digest": "sha256:abc", "total": 2_000_000_000, "completed": 500_000_000},
+        ]
+        if self.pull_error:
+            events.append({"error": self.pull_error})
+        else:
+            events += [{"status": "verifying sha256 digest"}, {"status": "success"}]
+            self.models = {**self.models, name: ["completion", "vision"] if "vision" in name else ["completion"]}
+        fake = mock.Mock()
+        fake.status_code = 200
+        fake.iter_lines.return_value = [globals()["json"].dumps(event).encode() for event in events]
+        return fake
+
+    def __call__(self, method, url, json=None, timeout=None, stream=False):
+        if url.endswith("/api/pull"):
+            return self.pull(json["model"])
         if url.endswith("/api/tags"):
             return json_response({"models": [{"name": name} for name in self.models]})
         if url.endswith("/api/show"):
@@ -232,12 +253,35 @@ class OllamaFailureTests(AppTestCase):
         app = app.button(key="retry_text_model").click().run()
         self.assertIn("Recommend an outfit", [b.label for b in app.button])
 
-    def test_no_suitable_model_installed_tells_the_user_what_to_pull(self):
+    def test_no_suitable_model_installed_offers_a_download(self):
         self.use_ollama(FakeOllama(models={"embed:1b": ["embedding"]}))
         app = self.open_app()
         infos = "\n".join(self.texts(app.info))
-        self.assertIn("Outfit recommendations unavailable: Ollama has no text model installed. Run `ollama pull llama3.2`", infos)
-        self.assertIn("Auto-fill from photo unavailable: Ollama has no vision model installed. Run `ollama pull llama3.2-vision`", infos)
+        self.assertIn("Outfit recommendations needs a text model, and none is installed yet. Download llama3.2 (about 2 GB)", infos)
+        self.assertIn("Auto-fill from photo needs a vision model, and none is installed yet. Download llama3.2-vision (about 8 GB)", infos)
+        labels = [b.label for b in app.button]
+        self.assertIn("Download llama3.2", labels)
+        self.assertIn("Download llama3.2-vision", labels)
+        self.assertNotIn("ollama pull", infos)  # no terminal needed
+
+    def test_download_button_installs_the_model_and_turns_the_feature_on(self):
+        fake = self.use_ollama(FakeOllama(models={}))
+        app = self.open_app()
+        app = app.button(key="pull_text_model").click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertEqual(fake.pulled, ["llama3.2"])
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+        self.assertIn("Outfit recommendations: using llama3.2, running on this PC.", self.shown(app))
+
+    def test_failed_download_is_explained_and_can_be_retried(self):
+        self.use_ollama(FakeOllama(models={}, pull_error="pull model manifest: file does not exist"))
+        app = self.open_app()
+        app = app.button(key="pull_vision_model").click().run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertIn(
+            "The download of llama3.2-vision failed: pull model manifest: file does not exist", self.texts(app.error)
+        )
+        self.assertIn("Download llama3.2-vision", [b.label for b in app.button])
 
     def test_model_error_during_recommendation_is_shown_not_crashed(self):
         wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)

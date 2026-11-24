@@ -33,15 +33,19 @@ No API key or account is needed. Weather comes from Open-Meteo, which is free.
 
 ### Getting a model
 
-After installing Ollama, run this once in a terminal (about 8 GB download):
+You do not need a terminal. When no model is installed, the app shows a "Download" button
+where the feature would be, with a progress bar while it downloads:
 
-```
-ollama pull llama3.2-vision
-```
+- "Download llama3.2-vision" (about 8 GB) in the Wardrobe tab. This one model can both read
+  clothing photos and recommend outfits, so it is the only download you need.
+- "Download llama3.2" (about 2 GB) on the Forecast tab, if you only want outfit advice.
 
-That one model can both read clothing photos and recommend outfits. Any Ollama model
-works for recommendations, and any model with vision support works for photos. If you
-have several, pick which to use in the app.
+Keep the page open until the download finishes. If it stops (or you click something else),
+click the button again and it carries on where it left off.
+
+Any Ollama model works for recommendations, and any model with vision support works for
+photos. If you have several, pick which to use in the app. If you prefer the terminal,
+`ollama pull llama3.2-vision` does the same as the button.
 
 ## Start the app
 
@@ -128,7 +132,8 @@ item's name ("Navy rain jacket") is used as its colour.
 | What you see | What to do |
 | --- | --- |
 | "Ollama is not running" | Start the Ollama app, then click "Check again". |
-| "Ollama has no ... model installed" | Run the `ollama pull` command shown, then click "Check again". |
+| "... needs a ... model, and none is installed yet" | Click the "Download" button next to it and wait for the bar to finish. |
+| "The download ... stopped" | Check your internet connection, then click "Download" again. It carries on where it left off. |
 | "Could not reach the weather service" | Check your internet connection, then click "Try again". |
 | The first photo or outfit is slow | Normal. Ollama is loading the model. Later ones are faster. |
 | Odd outfit advice | Pick a larger model in the app. Small models make more mistakes. |

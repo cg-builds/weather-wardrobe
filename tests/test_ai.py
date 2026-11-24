@@ -44,7 +44,7 @@ def chat_response(content):
 
 class OllamaClientTests(unittest.TestCase):
     def test_list_models_reads_capabilities_and_skips_broken_models(self):
-        def fake_request(method, url, json=None, timeout=None):
+        def fake_request(method, url, json=None, timeout=None, stream=False):
             if url.endswith("/api/tags"):
                 return response({"models": [{"name": "eyes:1b"}, {"name": "broken:1b"}, {"nonsense": 1}, {"name": "words:1b"}]})
             if json["model"] == "broken:1b":
@@ -61,6 +61,80 @@ class OllamaClientTests(unittest.TestCase):
         with mock.patch("ollama_client.requests.request", return_value=response({"models": []})) as request:
             ollama_client.list_models()
         self.assertTrue(request.call_args.args[1].startswith("http://127.0.0.1:11434/"))
+
+    @staticmethod
+    def stream(events, status=200):
+        """A streamed /api/pull reply. Events are dicts, or bytes sent as they are."""
+        fake = mock.Mock()
+        fake.status_code = status
+        fake.iter_lines.return_value = [e if isinstance(e, bytes) else json.dumps(e).encode() for e in events]
+        return fake
+
+    def pull(self, reply):
+        seen = []
+        with mock.patch("ollama_client.requests.request", return_value=reply) as request:
+            try:
+                ollama_client.pull_model("small:1b", seen.append)
+            finally:
+                self.assertTrue(reply.close.called)  # the connection is always released
+        return request, seen
+
+    def test_pull_streams_from_this_computer_and_reports_progress_over_all_parts(self):
+        reply = self.stream(
+            [
+                {"status": "pulling manifest"},
+                {"status": "pulling a", "digest": "sha256:a", "total": 300, "completed": 150},
+                b"",  # blank keep-alive lines are skipped
+                {"status": "pulling a", "digest": "sha256:a", "total": 300, "completed": 300},
+                {"status": "pulling b", "digest": "sha256:b", "total": 100},
+                {"status": "verifying sha256 digest"},
+                {"status": "success"},
+                {"status": "ignored after success"},
+            ]
+        )
+        request, seen = self.pull(reply)
+        self.assertEqual(request.call_args.args[:2], ("POST", "http://127.0.0.1:11434/api/pull"))
+        self.assertEqual(request.call_args.kwargs["json"], {"model": "small:1b", "stream": True})
+        self.assertIs(request.call_args.kwargs["stream"], True)
+        self.assertEqual(
+            [(p.status, p.completed, p.total) for p in seen],
+            [
+                ("pulling manifest", 0, 0),
+                ("pulling a", 150, 300),
+                ("pulling a", 300, 300),
+                ("pulling b", 300, 400),
+                ("verifying sha256 digest", 300, 400),
+                ("success", 300, 400),
+            ],
+        )
+        self.assertIsNone(seen[0].fraction)
+        self.assertEqual(seen[1].fraction, 0.5)
+
+    def test_pull_error_line_is_reported_with_ollamas_reason(self):
+        reply = self.stream([{"status": "pulling manifest"}, {"error": "pull model manifest: file does not exist"}])
+        with self.assertRaisesRegex(ollama_client.OllamaError, "small:1b failed: pull model manifest: file does not exist"):
+            self.pull(reply)
+
+    def test_pull_refused_by_ollama_is_reported(self):
+        reply = self.stream([], status=500)
+        reply.json.return_value = {"error": "no space left on device"}
+        with self.assertRaisesRegex(ollama_client.OllamaError, "no space left on device"):
+            self.pull(reply)
+
+    def test_pull_that_ends_early_or_breaks_says_it_can_carry_on(self):
+        with self.assertRaisesRegex(ollama_client.OllamaError, "stopped before it finished. Try again"):
+            self.pull(self.stream([{"status": "pulling manifest"}]))
+        broken = self.stream([])
+        broken.iter_lines.side_effect = requests.ConnectionError("reset")
+        with self.assertRaisesRegex(ollama_client.OllamaError, "stopped part way. Try again"):
+            self.pull(broken)
+        with self.assertRaisesRegex(ollama_client.OllamaError, "could not be read"):
+            self.pull(self.stream([b"not json"]))
+
+    def test_pull_when_ollama_is_down(self):
+        with mock.patch("ollama_client.requests.request", side_effect=requests.ConnectionError("refused")):
+            with self.assertRaisesRegex(ollama_client.OllamaError, "Ollama is not running"):
+                ollama_client.pull_model("small:1b", lambda progress: None)
 
     def test_chat_json_sends_image_schema_and_returns_parsed_answer(self):
         schema = {"type": "object"}

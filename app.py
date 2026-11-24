@@ -35,6 +35,9 @@ FEEL_RATINGS = (
     ("Too warm", ":material/sunny:", 1),
 )
 TRIP_DEFAULT_DAYS = 4  # a new trip starts as today and the next three days
+# The model offered for download when no installed model can do a kind of job, with its size.
+STARTER_MODELS = {"text": ("llama3.2", "about 2 GB"), "vision": ("llama3.2-vision", "about 8 GB")}
+GIGABYTE = 1_000_000_000
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -393,7 +396,7 @@ def recommendation_section(
             "Everything is in the wash, so this will be general advice. Mark clean clothes in the Wardrobe tab."
         )
 
-    model = pick_model("Outfit recommendations", "text", "text_model", "llama3.2")
+    model = pick_model("Outfit recommendations", "text", "text_model")
     if model is None:
         return
 
@@ -510,10 +513,11 @@ def saved_recommendation(
     return result
 
 
-def pick_model(feature: str, kind: str, setting: str, pull_hint: str, otherwise: str = "") -> ollama_client.Model | None:
+def pick_model(feature: str, kind: str, setting: str, otherwise: str = "") -> ollama_client.Model | None:
     """Say which local model powers a feature (or why it is unavailable) and return it.
 
     kind is "vision" or "text". setting is the saved preference that remembers the choice.
+    When no installed model can do the job, offers to download one.
     """
     try:
         models = [model for model in installed_models() if getattr(model, kind)]
@@ -522,11 +526,17 @@ def pick_model(feature: str, kind: str, setting: str, pull_hint: str, otherwise:
         st.button("Check again", key=f"retry_{setting}")  # failed lookups are never cached, so a rerun retries
         return None
     if not models:
+        name, size = STARTER_MODELS[kind]
         st.info(
-            f"{feature} unavailable: Ollama has no {kind} model installed. "
-            f"Run `ollama pull {pull_hint}` in a terminal to get one. {otherwise}".strip()
+            f"{feature} needs a {kind} model, and none is installed yet. Download {name} ({size}) to turn it on. "
+            f"It runs on this PC, so nothing is uploaded. {otherwise}".strip()
         )
-        if st.button("Check again", key=f"retry_{setting}"):
+        row = st.container(horizontal=True)
+        download = row.button(f"Download {name}", icon=":material/download:", type="primary", key=f"pull_{setting}")
+        check = row.button("Check again", key=f"retry_{setting}")
+        if download:
+            download_model(name)
+        elif check:
             installed_models.clear()
             st.rerun()
         return None
@@ -544,6 +554,43 @@ def pick_model(feature: str, kind: str, setting: str, pull_hint: str, otherwise:
     )
     remember(setting, choice)
     return models[names.index(choice)]
+
+
+def download_text(name: str, progress: ollama_client.PullProgress) -> str:
+    """What the progress bar says at each stage of a download."""
+    if progress.status == "success":
+        return f"{name} is ready."
+    if progress.status.startswith(("verifying", "writing")):
+        return f"Checking {name}. Almost done..."
+    if progress.total:
+        return (
+            f"Downloading {name}: {progress.completed / GIGABYTE:.1f} of {progress.total / GIGABYTE:.1f} GB. "
+            "Keep this page open until it finishes."
+        )
+    return f"Getting ready to download {name}..."
+
+
+def download_model(name: str) -> None:
+    """Download a model with a progress bar, then rerun so the features can use it.
+
+    Clicking anything else in the app stops the download, and the next try carries on from there.
+    """
+    bar = st.progress(0.0, text=f"Getting ready to download {name}...")
+    shown = [0.0]  # last fraction drawn; kept while Ollama is between parts
+
+    def show(progress: ollama_client.PullProgress) -> None:
+        if progress.fraction is not None:
+            shown[0] = progress.fraction
+        bar.progress(shown[0], text=download_text(name, progress))
+
+    try:
+        ollama_client.pull_model(name, show)
+    except ollama_client.OllamaError as error:
+        bar.empty()
+        st.error(str(error))
+        return
+    installed_models.clear()
+    st.rerun()
 
 
 def autofill_from_photo(photo, model: ollama_client.Model, version: int) -> None:
@@ -613,7 +660,6 @@ def add_item_form(start_open: bool) -> ollama_client.Model | None:
             "Auto-fill from photo",
             "vision",
             "vision_model",
-            "llama3.2-vision",
             otherwise="You can still fill in the details by hand.",
         )
         photo = st.file_uploader(
