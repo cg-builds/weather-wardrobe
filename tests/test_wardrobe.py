@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -218,6 +219,75 @@ class UpdateTests(WardrobeTestCase):
 
     def test_update_of_a_missing_item_returns_false(self):
         self.assertFalse(wardrobe.update_item(999, "Tee", "Top", 1, False))
+
+
+DAY = date(2026, 11, 11)
+
+
+class LaundryTests(WardrobeTestCase):
+    def test_items_start_clean_and_can_go_in_the_wash(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        other = wardrobe.add_item("Zip hoodie", "Mid layer", 4, False)
+        self.assertFalse(wardrobe.list_items()[0].in_wash)
+        self.assertTrue(wardrobe.set_in_wash(tee, True))
+        by_id = {item.id: item for item in wardrobe.list_items()}
+        self.assertIs(by_id[tee].in_wash, True)
+        self.assertIs(by_id[other].in_wash, False)
+        self.assertTrue(wardrobe.set_in_wash(tee, False))
+        self.assertFalse(wardrobe.list_items()[0].in_wash)
+
+    def test_set_in_wash_rejects_non_booleans_and_missing_items(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        for bad in (1, "yes", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(wardrobe.WardrobeError):
+                    wardrobe.set_in_wash(tee, bad)
+        self.assertFalse(wardrobe.set_in_wash(999, True))
+
+    def test_all_clean_empties_the_wash(self):
+        for name in ("Tee", "Shirt", "Jeans"):
+            wardrobe.add_item(name, "Top", 2, False)
+        wardrobe.set_in_wash(1, True)
+        wardrobe.set_in_wash(3, True)
+        self.assertEqual(wardrobe.all_clean(), 2)
+        self.assertFalse(any(item.in_wash for item in wardrobe.list_items()))
+        self.assertEqual(wardrobe.all_clean(), 0)
+
+
+class WearTests(WardrobeTestCase):
+    def test_nothing_worn_yet(self):
+        wardrobe.add_item("Tee", "Top", 1, False)
+        self.assertEqual(wardrobe.wear_summary(), {})
+
+    def test_wears_are_counted_once_a_day(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        jeans = wardrobe.add_item("Jeans", "Bottom", 3, False)
+        self.assertEqual(wardrobe.record_wear([tee, jeans, tee], DAY), 2)
+        self.assertEqual(wardrobe.record_wear([tee], DAY), 0)  # already logged for that day
+        self.assertEqual(wardrobe.record_wear([tee], date(2026, 11, 13)), 1)
+        summary = wardrobe.wear_summary()
+        self.assertEqual(summary[tee], wardrobe.Wear(2, date(2026, 11, 13)))
+        self.assertEqual(summary[jeans], wardrobe.Wear(1, DAY))
+
+    def test_unknown_items_are_skipped(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        self.assertEqual(wardrobe.record_wear([tee, 999], DAY), 1)
+        self.assertEqual(list(wardrobe.wear_summary()), [tee])
+
+    def test_bad_input_is_rejected_and_nothing_is_logged(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        for ids, day in [([tee], "2026-11-11"), ([tee], datetime(2026, 11, 11, 9)), (["1"], DAY), ([True], DAY)]:
+            with self.subTest(ids=ids, day=day):
+                with self.assertRaises(wardrobe.WardrobeError):
+                    wardrobe.record_wear(ids, day)
+        self.assertEqual(wardrobe.wear_summary(), {})
+
+    def test_deleting_an_item_deletes_its_history(self):
+        tee = wardrobe.add_item("Tee", "Top", 1, False)
+        wardrobe.record_wear([tee], DAY)
+        wardrobe.delete_item(tee)
+        wardrobe.add_item("New tee", "Top", 1, False)
+        self.assertEqual(wardrobe.wear_summary(), {})  # the new item does not inherit anything
 
     def test_database_from_before_the_style_columns_existed_is_upgraded_in_place(self):
         self.data_dir.mkdir(parents=True)

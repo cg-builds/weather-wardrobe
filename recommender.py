@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from datetime import date
 
 import ollama_client
 import style
@@ -23,6 +24,8 @@ MAX_WARNING_LENGTH = 300
 # Above this prompt size, ask Ollama for a bigger context window so a large wardrobe is not cut off.
 LONG_PROMPT_CHARACTERS = 8000
 LONG_PROMPT_CONTEXT = 16384
+# Clothes worn this many days ago or less should not be picked again if something else will do.
+REPEAT_DAYS = 2
 
 
 class RecommendationError(Exception):
@@ -73,13 +76,25 @@ def build_schema(period_names: list[str]) -> dict:
     }
 
 
+def worn_ago(last: date, today: date) -> str:
+    """When something was last worn, in words: "today", "yesterday" or "3 days ago"."""
+    days = (today - last).days
+    if days <= 0:
+        return "today"
+    return "yesterday" if days == 1 else f"{days} days ago"
+
+
 def build_prompt(
     forecast: weather.DayForecast,
     units: weather.Units,
     items: list[wardrobe.Item],
     alerts: list[str],
     occasion: str = "",
+    last_worn: dict[int, date] | None = None,
 ) -> str:
+    """The prompt for the model. items should only hold clothes that are available to wear.
+    last_worn maps item ids to the day each was last worn."""
+    last_worn = last_worn or {}
     period_names = [period.name for period in forecast.periods]
     personal_lines = []
     if forecast.feel_offset:
@@ -107,7 +122,8 @@ def build_prompt(
         f"{item.id} | {item.name} | {item.category} | {item.warmth_rating} | "
         f"{'yes' if item.water_resistant else 'no'} | {item.weather_suitability or 'not stated'} | "
         f"{style.colour_of(item) or 'unknown'} | {item.pattern or 'unknown'} | "
-        f"{wardrobe.FORMALITY_LABELS.get(item.formality, 'unknown')}"
+        f"{wardrobe.FORMALITY_LABELS.get(item.formality, 'unknown')} | "
+        f"{worn_ago(last_worn[item.id], forecast.day) if item.id in last_worn else 'not recently'}"
         for item in items
     ] or ["(the wardrobe is empty, so every piece must be a generic suggestion with item_id null)"]
 
@@ -126,7 +142,7 @@ def build_prompt(
             *change_lines,
             "",
             "WARDROBE, one item per line as: id | name | category | warmth 1 (very light) to 5 (very warm) "
-            "| water resistant | suits | colour | pattern | formality",
+            "| water resistant | suits | colour | pattern | formality | last worn",
             *wardrobe_lines,
             "",
             "RULES:",
@@ -150,6 +166,9 @@ def build_prompt(
             "look good together: build on neutral colours (black, white, grey, navy, beige, brown, denim), "
             "add at most two other colours, wear at most one patterned piece, and keep every piece within "
             "one step of the same formality.",
+            f"11. Do not repeat a top, mid layer, bottom or dress worn in the last {REPEAT_DAYS} days when "
+            "another wardrobe item suits the weather just as well. Outerwear, footwear and accessories "
+            "are fine to wear often.",
             "Answer in JSON.",
         ]
     )
@@ -255,15 +274,17 @@ def recommend(
     items: list[wardrobe.Item],
     model: ollama_client.Model,
     occasion: str = "",
+    last_worn: dict[int, date] | None = None,
 ) -> Recommendation:
     """Ask the local model for today's outfit. Raises RecommendationError with a message for the user.
 
-    occasion is a key of style.OCCASIONS, or "" for none. A forecast made with
-    weather.personalise() is dressed for how the weather feels to this person.
+    items should only hold clothes that are available, so not in the wash. occasion is a key
+    of style.OCCASIONS, or "" for none. last_worn maps item ids to the day each was last worn.
+    A forecast made with weather.personalise() is dressed for how the weather feels to this person.
     """
     period_names = [period.name for period in forecast.periods]
     alerts = weather.build_alerts(forecast, units)
-    prompt = build_prompt(forecast, units, items, alerts, occasion)
+    prompt = build_prompt(forecast, units, items, alerts, occasion, last_worn)
     context = LONG_PROMPT_CONTEXT if len(prompt) > LONG_PROMPT_CHARACTERS else None
     try:
         answer = ollama_client.chat_json(model, prompt, build_schema(period_names), context_size=context)

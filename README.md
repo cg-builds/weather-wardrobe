@@ -14,6 +14,9 @@ All AI runs locally through Ollama, so your wardrobe photos never leave your com
 - Tell it if you run cold or warm. Outfits are picked for how the weather feels to you,
   and a quick "too cold / just right / too warm" after wearing one tunes it over time.
 - Fix any detail of an item later with its Edit button.
+- Flip "In the wash" on dirty clothes and they are left out until you click "Laundry done".
+- The app logs what you wore, shows how often and how recently you wore each item,
+  and avoids picking the same top or bottom again straight away.
 - No clothes added yet, or nothing suitable? You still get general advice
   ("Any light waterproof jacket").
 
@@ -52,9 +55,12 @@ app, and close it to stop the app.
 2. In the Wardrobe tab, add your clothes. Upload a photo and the details fill themselves
    in. Check them, then click "Add to wardrobe".
 3. Back on the Forecast tab, pick what today is for, then click "Recommend an outfit".
-4. After wearing it, say whether it felt too cold, just right or too warm. Each answer
-   moves the "How the weather feels to you" slider in the sidebar by one degree. You can
-   also set that slider yourself.
+4. After wearing it, say whether it felt too cold, just right or too warm. Any answer logs
+   the outfit's pieces as worn today. Too cold or too warm also moves the "How the weather
+   feels to you" slider in the sidebar by one degree. You can set that slider yourself too.
+   This question only appears for today's outfit, not tomorrow's.
+5. In the Wardrobe tab, switch on "In the wash" for dirty clothes. Click "Laundry done"
+   when they are clean again.
 
 The app remembers your city, your settings, how you feel the weather and the day's
 recommendation.
@@ -112,7 +118,8 @@ and outfit recommendations are unavailable until Ollama is running.
 
 Your wardrobe is stored in the `data` folder next to the app:
 
-- `data\wardrobe.db` is a SQLite database with your clothing items and saved settings.
+- `data\wardrobe.db` is a SQLite database with your clothing items, what you wore on
+  which day, and saved settings.
 - `data\images` holds the photos you add (JPG or PNG, up to 10 MB each).
 
 To back up or move your wardrobe, copy the `data` folder. To start over, delete it.

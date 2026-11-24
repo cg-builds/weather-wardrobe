@@ -9,6 +9,7 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -44,11 +45,17 @@ CREATE TABLE IF NOT EXISTS clothing_items (
     weather_suitability TEXT NOT NULL DEFAULT '',
     colour          TEXT NOT NULL DEFAULT '',
     pattern         TEXT NOT NULL DEFAULT '',
-    formality       INTEGER NOT NULL DEFAULT 0 CHECK (formality BETWEEN 0 AND 5)
+    formality       INTEGER NOT NULL DEFAULT 0 CHECK (formality BETWEEN 0 AND 5),
+    in_wash         INTEGER NOT NULL DEFAULT 0 CHECK (in_wash IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wears (
+    item_id INTEGER NOT NULL,
+    worn_on TEXT NOT NULL,
+    PRIMARY KEY (item_id, worn_on)
 );
 """
 # Columns added after the first version. Databases created before then are upgraded in place.
@@ -57,6 +64,7 @@ ADDED_COLUMNS = {
     "colour": "TEXT NOT NULL DEFAULT ''",
     "pattern": "TEXT NOT NULL DEFAULT ''",
     "formality": "INTEGER NOT NULL DEFAULT 0 CHECK (formality BETWEEN 0 AND 5)",
+    "in_wash": "INTEGER NOT NULL DEFAULT 0 CHECK (in_wash IN (0, 1))",
 }
 
 
@@ -77,6 +85,7 @@ class Item:
     colour: str = ""
     pattern: str = ""
     formality: int = 0
+    in_wash: bool = False  # in the laundry, so not available to wear
 
     @property
     def warmth_label(self) -> str:
@@ -268,7 +277,7 @@ def list_items() -> list[Item]:
     with _connect() as connection:
         rows = connection.execute(
             "SELECT id, name, category, warmth_rating, water_resistant, image_path, created_at, "
-            "weather_suitability, colour, pattern, formality FROM clothing_items"
+            "weather_suitability, colour, pattern, formality, in_wash FROM clothing_items"
         ).fetchall()
     items = [
         Item(
@@ -283,6 +292,7 @@ def list_items() -> list[Item]:
             colour=row["colour"],
             pattern=row["pattern"],
             formality=row["formality"],
+            in_wash=bool(row["in_wash"]),
         )
         for row in rows
     ]
@@ -297,8 +307,63 @@ def delete_item(item_id: int) -> bool:
         if row is None:
             return False
         connection.execute("DELETE FROM clothing_items WHERE id = ?", (item_id,))
+        connection.execute("DELETE FROM wears WHERE item_id = ?", (item_id,))
     _remove_image(row["image_path"])
     return True
+
+
+def set_in_wash(item_id: int, in_wash: bool) -> bool:
+    """Put an item in the wash or take it out. Returns False if the item does not exist."""
+    if not isinstance(in_wash, bool):
+        raise WardrobeError("In the wash must be yes or no.")
+    with _connect() as connection:
+        cursor = connection.execute("UPDATE clothing_items SET in_wash = ? WHERE id = ?", (int(in_wash), item_id))
+        return cursor.rowcount > 0
+
+
+def all_clean() -> int:
+    """Take every item out of the wash. Returns how many items were in it."""
+    with _connect() as connection:
+        return connection.execute("UPDATE clothing_items SET in_wash = 0 WHERE in_wash = 1").rowcount
+
+
+@dataclass(frozen=True)
+class Wear:
+    times: int  # days the item was logged as worn
+    last: date  # the most recent of those days
+
+
+def record_wear(item_ids: list[int], day: date) -> int:
+    """Log the items as worn on the day. Ids that are not in the wardrobe are skipped, and an
+    item is counted at most once a day. Returns how many new entries were logged."""
+    if not isinstance(day, date) or isinstance(day, datetime):
+        raise WardrobeError("Pick the day the clothes were worn.")
+    ids = [item_id for item_id in item_ids if isinstance(item_id, int) and not isinstance(item_id, bool)]
+    if len(ids) != len(item_ids):
+        raise WardrobeError("Only wardrobe items can be logged as worn.")
+    added = 0
+    with _connect() as connection:
+        for item_id in dict.fromkeys(ids):
+            added += connection.execute(
+                "INSERT OR IGNORE INTO wears (item_id, worn_on) SELECT id, ? FROM clothing_items WHERE id = ?",
+                (day.isoformat(), item_id),
+            ).rowcount
+    return added
+
+
+def wear_summary() -> dict[int, Wear]:
+    """How often and how recently each item was worn. Items never worn are left out."""
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT item_id, COUNT(*) AS times, MAX(worn_on) AS last FROM wears GROUP BY item_id"
+        ).fetchall()
+    summary = {}
+    for row in rows:
+        try:
+            summary[row["item_id"]] = Wear(row["times"], date.fromisoformat(row["last"]))
+        except (TypeError, ValueError):
+            continue  # a damaged entry is skipped rather than breaking the whole wardrobe
+    return summary
 
 
 def get_setting(key: str, default: str = "") -> str:

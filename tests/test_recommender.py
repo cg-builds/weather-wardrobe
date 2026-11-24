@@ -105,6 +105,23 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(piece_schema["wear_when"]["items"]["enum"], ["Morning", "Evening"])
         self.assertEqual(piece_schema["category"]["enum"], list(wardrobe.CATEGORIES))
 
+    def test_last_worn_is_listed_for_each_item(self):
+        last_worn = {1: date(2026, 11, 10), 2: date(2026, 11, 7), 4: date(2026, 11, 11)}
+        prompt = recommender.build_prompt(FORECAST, weather.Units(), ITEMS, self.alerts, last_worn=last_worn)
+        self.assertIn("| formality | last worn", prompt)
+        self.assertRegex(prompt, r"\n1 \| White tee \|.*\| yesterday\n")
+        self.assertRegex(prompt, r"\n2 \| Grey hoodie \|.*\| 4 days ago\n")
+        self.assertRegex(prompt, r"\n4 \| Blue jeans \|.*\| today\n")
+        self.assertRegex(prompt, r"\n5 \| White sneakers \|.*\| not recently\n")
+        self.assertIn("Do not repeat a top, mid layer, bottom or dress worn in the last 2 days", prompt)
+
+    def test_worn_ago(self):
+        today = date(2026, 11, 11)
+        self.assertEqual(recommender.worn_ago(today, today), "today")
+        self.assertEqual(recommender.worn_ago(date(2026, 11, 12), today), "today")  # never in the future
+        self.assertEqual(recommender.worn_ago(date(2026, 11, 10), today), "yesterday")
+        self.assertEqual(recommender.worn_ago(date(2026, 10, 31), today), "11 days ago")
+
     def test_no_occasion_and_no_adjustment_add_nothing(self):
         self.assertNotIn("OCCASION", self.prompt)
         self.assertNotIn("runs cold", self.prompt)

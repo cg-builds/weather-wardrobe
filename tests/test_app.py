@@ -11,7 +11,7 @@ import logging
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -545,6 +545,110 @@ class FeelTests(AppTestCase):
         reopened = self.open_app()
         self.assertNotIn("Too cold", [b.label for b in reopened.button])
         self.assertEqual(fake.chats, 1)
+
+
+class LaundryTests(AppTestCase):
+    def test_clothes_in_the_wash_are_left_out_of_outfits(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        wardrobe.add_item("Navy knit", "Mid layer", 4, False)
+        wardrobe.set_in_wash(1, True)
+        fake = self.use_ollama(FakeOllama(answer=outfit_of((1, "Mid layer"), (2, "Mid layer"))))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertNotIn("Grey hoodie", fake.prompt)
+        self.assertIn("2 | Navy knit", fake.prompt)
+        shown = self.shown(app)
+        self.assertIn("- Navy knit", shown)
+        self.assertNotIn("- Grey hoodie", shown)  # the model's pick of a washed item is dropped
+
+    def test_everything_in_the_wash_means_general_advice(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        wardrobe.set_in_wash(1, True)
+        fake = self.use_ollama(FakeOllama(answer=GENERIC_OUTFIT))
+        app = self.open_app()
+        self.assertTrue(any("Everything is in the wash, so this will be general advice." in t for t in self.texts(app.caption)))
+        self.click(app, "Recommend an outfit")
+        self.assertIn("the wardrobe is empty", fake.prompt)
+
+    def test_switch_puts_an_item_in_the_wash_and_laundry_done_clears_it(self):
+        self.ollama_is_down()
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        wardrobe.add_item("Navy knit", "Mid layer", 4, False)
+        app = self.open_app()
+        self.assertNotIn("Laundry done", [b.label for b in app.button])
+        app = app.toggle(key="wash_1").set_value(True).run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertEqual([item.in_wash for item in wardrobe.list_items()], [True, False])
+        self.assertIn("1 in the wash, so left out of outfits.", self.texts(app.caption))
+
+        app = self.click(app, "Laundry done")
+        self.assertIn("Marked 1 item as clean.", self.texts(app.success))
+        self.assertFalse(any(item.in_wash for item in wardrobe.list_items()))
+        self.assertIs(app.toggle(key="wash_1").value, False)
+        self.assertNotIn("Laundry done", [b.label for b in app.button])
+
+    def test_putting_clothes_in_the_wash_asks_for_a_new_outfit(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        self.use_ollama(FakeOllama(answer=OUTFIT))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        app = app.toggle(key="wash_1").set_value(True).run()
+        self.assertIn("Recommend an outfit", [b.label for b in app.button])
+
+
+class WearHistoryTests(AppTestCase):
+    def test_answering_how_it_felt_logs_the_outfit_as_worn(self):
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        wardrobe.add_item("Blue jeans", "Bottom", 3, False)
+        fake = self.use_ollama(FakeOllama(answer=outfit_of((1, "Mid layer"))))
+        app = self.click(self.open_app(), "Recommend an outfit")
+        self.assertIn("Not worn yet", self.texts(app.caption))
+        app = self.click(app, "Just right")
+        self.assertIn(
+            "Logged 1 piece as worn today. Good to hear. Outfits stay matched to how the weather feels to you now.",
+            self.texts(app.success),
+        )
+        self.assertEqual(wardrobe.wear_summary(), {1: wardrobe.Wear(1, DAY)})
+        self.assertIn("- Grey hoodie", self.shown(app))  # logging a wear keeps the outfit
+
+        # The next recommendation tells the model when the hoodie was last worn.
+        app = self.click(app, "Refresh recommendation")
+        self.assertRegex(fake.prompt, r"1 \| Grey hoodie \|.*\| today\n")
+        self.assertRegex(fake.prompt, r"2 \| Blue jeans \|.*\| not recently\n")
+
+    def test_wardrobe_shows_how_often_and_when_each_item_was_worn(self):
+        self.ollama_is_down()
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        wardrobe.add_item("Navy knit", "Mid layer", 4, False)
+        wardrobe.record_wear([1], date.today() - timedelta(days=5))
+        wardrobe.record_wear([1], date.today() - timedelta(days=1))
+        captions = self.texts(self.open_app().caption)
+        self.assertIn("Worn 2 times, last yesterday", captions)
+        self.assertIn("Not worn yet", captions)
+
+    def test_tomorrows_outfit_cannot_be_logged_as_worn(self):
+        self.start(mock.patch("requests.get", side_effect=two_day_weather))
+        wardrobe.add_item("Grey hoodie", "Mid layer", 4, False)
+        self.use_ollama(FakeOllama(answer=OUTFIT))
+        app = self.open_app()
+        (day,) = [radio for radio in app.radio if radio.label == "Day"]
+        app = day.set_value("Tomorrow").run()
+        app = self.click(app, "Recommend an outfit")
+        self.assertIn("**Grey hoodie**", self.shown(app))
+        self.assertNotIn("Wore it? How did it feel?", self.shown(app))
+        self.assertNotIn("Just right", [b.label for b in app.button])
+
+
+def two_day_weather(url, params=None, timeout=None):
+    """fake_weather, with the same hours again for the day after DAY."""
+    response = fake_weather(url, params, timeout)
+    data = response.json.return_value
+    if "hourly" in data:
+        tomorrow = (DAY + timedelta(days=1)).isoformat()
+        hourly = data["hourly"]
+        hourly["time"] += [stamp.replace(DAY.isoformat(), tomorrow) for stamp in hourly["time"]]
+        for field in hourly:
+            if field != "time":
+                hourly[field] = hourly[field] * 2
+    return response
 
 
 if __name__ == "__main__":

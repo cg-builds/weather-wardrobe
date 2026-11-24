@@ -5,6 +5,7 @@ Run with:  streamlit run app.py
 
 import hashlib
 import json
+from datetime import date
 
 import streamlit as st
 
@@ -192,7 +193,7 @@ def forecast_tab() -> None:
         return
 
     show_forecast(location, forecast, units)
-    recommendation_section(location, forecast, units)
+    recommendation_section(location, forecast, units, today=forecast.day == days[0])
 
 
 def show_recommendation(result: recommender.Recommendation, forecast: weather.DayForecast, occasion: str) -> None:
@@ -231,20 +232,29 @@ def show_recommendation(result: recommender.Recommendation, forecast: weather.Da
             st.markdown("\n".join(f"- {piece.name}" for piece in result.worn_in(period.name)) or "Nothing listed.")
 
 
-def recommendation_section(location: weather.Location, forecast: weather.DayForecast, units: weather.Units) -> None:
+def recommendation_section(
+    location: weather.Location, forecast: weather.DayForecast, units: weather.Units, today: bool
+) -> None:
+    """today is True when the forecast shown is for the current day, the only day clothes can be worn."""
     st.subheader("What to wear")
     message = st.session_state.pop("feel_flash", None)  # set by rate_outfit()
     if message:
         st.success(message)
     try:
         items = wardrobe.list_items()
+        wears = wardrobe.wear_summary()
     except wardrobe.WardrobeError as error:
         st.error(str(error))
         return
+    available = [item for item in items if not item.in_wash]
     if not items:
         st.caption(
             "Your wardrobe is empty, so this will be general advice. Add your clothes in the "
             "Wardrobe tab to get outfits picked from what you own."
+        )
+    elif not available:
+        st.caption(
+            "Everything is in the wash, so this will be general advice. Mark clean clothes in the Wardrobe tab."
         )
 
     model = pick_model("Outfit recommendations", "text", "text_model", "llama3.2")
@@ -263,6 +273,7 @@ def recommendation_section(location: weather.Location, forecast: weather.DayFore
     remember("occasion", occasion)
 
     # A recommendation is kept until the day, place, units, feel, occasion, model or wardrobe changes.
+    # Putting clothes in the wash changes the wardrobe. Logging what was worn does not.
     wardrobe_fingerprint = hashlib.sha256(repr(items).encode("utf-8")).hexdigest()
     key = [
         location.label,
@@ -273,13 +284,14 @@ def recommendation_section(location: weather.Location, forecast: weather.DayFore
         forecast.feel_offset,
         occasion,
     ]
-    result = saved_recommendation(key, items, forecast, units)
+    result = saved_recommendation(key, available, forecast, units)
 
     if st.button("Refresh recommendation" if result else "Recommend an outfit", type="secondary" if result else "primary"):
         waiting = f"Choosing an outfit with {model.name}. The first one can take a minute while the model loads."
         with st.spinner(waiting, show_time=True):
             try:
-                result = recommender.recommend(forecast, units, items, model, occasion)
+                last_worn = {item_id: wear.last for item_id, wear in wears.items()}
+                result = recommender.recommend(forecast, units, available, model, occasion, last_worn)
             except recommender.RecommendationError as error:
                 st.error(f"{error} Your earlier recommendation is still shown below." if result else str(error))
             else:
@@ -289,37 +301,53 @@ def recommendation_section(location: weather.Location, forecast: weather.DayFore
 
     if result:
         show_recommendation(result, forecast, occasion)
-        feel_feedback(key, units)
+        if today:  # tomorrow's outfit has not been worn yet
+            feel_feedback(key, units, result, forecast.day)
 
 
-def feel_feedback(key: list, units: weather.Units) -> None:
-    """Buttons to say how the outfit felt, which nudge the feels like adjustment one degree.
+def feel_feedback(key: list, units: weather.Units, result: recommender.Recommendation, day: date) -> None:
+    """Buttons to say how the outfit felt. Any answer logs its wardrobe pieces as worn on the day,
+    and a too cold or too warm answer nudges the feels like adjustment one degree.
 
-    Each recommendation can be rated once. A changed adjustment changes the recommendation
+    Each recommendation can be answered once. A changed adjustment changes the recommendation
     key, so that outfit is replaced by the button to ask for a new one.
     """
     if recall("rated") == json.dumps(key):
         return
+    item_ids = [piece.item.id for piece in result.pieces if piece.item]
     st.markdown("**Wore it? How did it feel?**")
+    if item_ids:
+        st.caption("Your answer also logs these clothes as worn today, so they are not picked again straight away.")
     row = st.container(horizontal=True)
     for label, icon, step in FEEL_RATINGS:
-        row.button(label, icon=icon, key=f"feel_{step}", on_click=rate_outfit, args=(step, key, units))
+        row.button(
+            label, icon=icon, key=f"feel_{step}", on_click=rate_outfit, args=(step, key, units, item_ids, day)
+        )
 
 
-def rate_outfit(step: int, key: list, units: weather.Units) -> None:
+def rate_outfit(step: int, key: list, units: weather.Units, item_ids: list[int], day: date) -> None:
     """Button callback: runs before the next run draws the sidebar slider, so it may change its value."""
     current = st.session_state.get("feel_offset", 0)
     new = max(min(current + step, FEEL_OFFSETS[-1]), FEEL_OFFSETS[0])
     remember("rated", json.dumps(key))
     if step == 0:
-        st.session_state.feel_flash = "Good to hear. Outfits stay matched to how the weather feels to you now."
+        message = "Good to hear. Outfits stay matched to how the weather feels to you now."
     elif new == current:
-        st.session_state.feel_flash = f"The adjustment is already at its limit: {feel_label(new, units)}."
+        message = f"The adjustment is already at its limit: {feel_label(new, units)}."
     else:
         st.session_state.feel_offset = new
         remember("feel_offset", str(new))
         feel = "the forecast as it is" if not new else f"weather that feels {feel_label(new, units)}"
-        st.session_state.feel_flash = f"Noted. Outfits are now picked for {feel}. Ask for a new outfit to use it."
+        message = f"Noted. Outfits are now picked for {feel}. Ask for a new outfit to use it."
+    if item_ids:
+        try:
+            logged = wardrobe.record_wear(item_ids, day)
+        except wardrobe.WardrobeError as error:
+            message += f" What you wore could not be logged: {error}"
+        else:
+            if logged:
+                message = f"Logged {logged} piece{'s' if logged != 1 else ''} as worn today. {message}"
+    st.session_state.feel_flash = message
 
 
 def saved_recommendation(
@@ -576,7 +604,25 @@ def edit_item_form(item: wardrobe.Item) -> None:
             st.rerun()
 
 
-def show_item(item: wardrobe.Item) -> None:
+def toggle_wash(item_id: int) -> None:
+    """Toggle callback: save the In the wash switch of one item."""
+    try:
+        wardrobe.set_in_wash(item_id, bool(st.session_state[f"wash_{item_id}"]))
+    except wardrobe.WardrobeError as error:
+        st.session_state.wardrobe_error = str(error)  # the switch snaps back to the saved value
+
+
+def laundry_done() -> None:
+    """Button callback: take everything out of the wash."""
+    try:
+        count = wardrobe.all_clean()
+    except wardrobe.WardrobeError as error:
+        st.session_state.wardrobe_error = str(error)
+    else:
+        st.session_state.flash = f"Marked {count} item{'s' if count != 1 else ''} as clean."
+
+
+def show_item(item: wardrobe.Item, wear: wardrobe.Wear | None) -> None:
     picture = wardrobe.image_file(item)
     if picture:
         st.image(str(picture), width="stretch")
@@ -586,6 +632,16 @@ def show_item(item: wardrobe.Item) -> None:
     if item.weather_suitability:
         st.caption(f"Suits: {item.weather_suitability}")
     st.caption(f"Style: {item.style_label or 'not set'}")
+    if wear:
+        times = f"{wear.times} time{'s' if wear.times != 1 else ''}"
+        st.caption(f"Worn {times}, last {recommender.worn_ago(wear.last, date.today())}")
+    else:
+        st.caption("Not worn yet")
+
+    # Always start from the saved value, so the switch matches the database even after
+    # "Laundry done" or a failed save.
+    st.session_state[f"wash_{item.id}"] = item.in_wash
+    st.toggle("In the wash", key=f"wash_{item.id}", on_change=toggle_wash, args=(item.id,))
 
     with st.popover("Edit", icon=":material/edit:"):
         edit_item_form(item)
@@ -606,9 +662,13 @@ def wardrobe_tab() -> None:
     message = st.session_state.pop("flash", None)
     if message:
         st.success(message)
+    problem = st.session_state.pop("wardrobe_error", None)  # set by the wash callbacks
+    if problem:
+        st.error(problem)
 
     try:
         items = wardrobe.list_items()
+        wears = wardrobe.wear_summary()
     except wardrobe.WardrobeError as error:
         st.error(str(error))
         return
@@ -627,10 +687,15 @@ def wardrobe_tab() -> None:
             fill_in_style(unstyled, vision_model)
 
     st.subheader(f"{len(items)} item{'s' if len(items) != 1 else ''}")
+    washing = sum(item.in_wash for item in items)
+    if washing:
+        row = st.container(horizontal=True, vertical_alignment="center")
+        row.caption(f"{washing} in the wash, so left out of outfits.")
+        row.button("Laundry done", icon=":material/local_laundry_service:", on_click=laundry_done)
     columns = st.columns(GRID_COLUMNS)
     for index, item in enumerate(items):
         with columns[index % GRID_COLUMNS].container(border=True):
-            show_item(item)
+            show_item(item, wears.get(item.id))
 
 
 def main() -> None:
