@@ -10,6 +10,7 @@ from datetime import date
 import streamlit as st
 
 import ollama_client
+import packing
 import recommender
 import style
 import tagger
@@ -33,6 +34,7 @@ FEEL_RATINGS = (
     ("Just right", ":material/check:", 0),
     ("Too warm", ":material/sunny:", 1),
 )
+TRIP_DEFAULT_DAYS = 4  # a new trip starts as today and the next three days
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -57,7 +59,10 @@ def saved_preferences() -> dict[str, str]:
         "saved",
         {
             key: recall(key)
-            for key in ("city", "imperial", "location", "vision_model", "text_model", "occasion", "feel_offset")
+            for key in (
+                *("city", "imperial", "location", "vision_model", "text_model", "occasion", "feel_offset"),
+                *("trip_city", "trip_location"),
+            )
         },
     )
 
@@ -139,9 +144,10 @@ def show_forecast(location: weather.Location, forecast: weather.DayForecast, uni
         )
 
 
-def forecast_tab() -> None:
+def sidebar() -> tuple[str, weather.Units, int, str]:
+    """Draw the sidebar settings. Returns the city, the units, the feels like adjustment
+    and which day to show. Units and the adjustment apply to every tab."""
     saved = saved_preferences()
-
     with st.sidebar:
         place = st.text_input(
             "City",
@@ -163,7 +169,19 @@ def forecast_tab() -> None:
         )
         remember("feel_offset", str(offset))
         day_choice = st.radio("Day", ["Today", "Tomorrow"], horizontal=True)
+    return place, units, offset, day_choice
 
+
+def pick_location(matches: list[weather.Location], saved_label: str, where, key: str | None = None) -> weather.Location:
+    """The first match, or the user's pick when the name fits several places."""
+    if len(matches) == 1:
+        return matches[0]
+    saved_index = next((i for i, match in enumerate(matches) if match.label == saved_label), 0)
+    return where.selectbox("Which one?", matches, index=saved_index, format_func=lambda match: match.label, key=key)
+
+
+def forecast_tab(place: str, units: weather.Units, offset: int, day_choice: str) -> None:
+    saved = saved_preferences()
     if not place:
         st.info("Enter a city in the sidebar to see the forecast.")
         return
@@ -174,12 +192,7 @@ def forecast_tab() -> None:
             if not matches:
                 st.warning(f'No place found called "{place}". Check the spelling or try a bigger city nearby.')
                 return
-            location = matches[0]
-            if len(matches) > 1:
-                saved_index = next((i for i, match in enumerate(matches) if match.label == saved["location"]), 0)
-                location = st.sidebar.selectbox(
-                    "Which one?", matches, index=saved_index, format_func=lambda match: match.label
-                )
+            location = pick_location(matches, saved["location"], st.sidebar)
             remember("city", place)
             remember("location", location.label)
 
@@ -194,6 +207,129 @@ def forecast_tab() -> None:
 
     show_forecast(location, forecast, units)
     recommendation_section(location, forecast, units, today=forecast.day == days[0])
+
+
+def trip_dates(days: list[date]) -> list[date]:
+    """Draw the trip's date range picker, limited to the days the forecast covers.
+    Returns the days of the trip, or an empty list while no range is picked."""
+    default = (days[0], days[min(TRIP_DEFAULT_DAYS, len(days)) - 1])
+    stored = st.session_state.get("trip_dates")
+    # The forecast moves on a day at midnight, and another city may be in another time zone.
+    if stored is not None and not all(days[0] <= day <= days[-1] for day in stored):
+        del st.session_state["trip_dates"]
+    picked = st.date_input(
+        "Dates",
+        value=default,
+        min_value=days[0],
+        max_value=days[-1],
+        key="trip_dates",
+        help=f"Up to {len(days)} days, as far ahead as the forecast goes.",
+    )
+    if not picked:
+        return []
+    return [day for day in days if picked[0] <= day <= picked[-1]]
+
+
+def packed_label(piece: packing.PackedPiece, trip_days: int) -> str:
+    """One line of the packing list, for example "Navy jeans, worn 3 of 5 days"."""
+    if piece.item is None:
+        amount = f", pack {piece.quantity}" if piece.quantity > 1 else ""
+        return f"{piece.name}{amount}. Not in your wardrobe, a general suggestion."
+    worn = "worn every day" if len(piece.days) == trip_days else f"worn {len(piece.days)} of {trip_days} days"
+    return f"{piece.name}, {worn}"
+
+
+def show_packing_list(location: weather.Location, result: packing.PackingList, units: weather.Units) -> None:
+    count = len(result.days)
+    first, last = result.days[0].day, result.days[-1].day
+    span = f"{first:%A %d %B}" if count == 1 else f"{first:%a %d %b} to {last:%a %d %b}"
+    own = sum(1 for piece in result.pieces if piece.item)
+    st.subheader(f"Packing list for {location.name}")
+    st.caption(
+        f"{span}, {count} day{'s' if count != 1 else ''}. {len(result.pieces)} things to pack, "
+        f"{own} from your wardrobe. Tick them off as they go in the bag."
+    )
+    offset = result.days[0].forecast.feel_offset
+    if offset:
+        st.caption(f"Dressed for how the weather feels to you: {feel_label(offset, units)} than the forecast.")
+    for note in result.notes:
+        st.warning(note)
+
+    for category in wardrobe.CATEGORIES:
+        pieces = [piece for piece in result.pieces if piece.category == category]
+        if pieces:
+            st.markdown(f"**{packing.PLURALS[category].capitalize()}**")
+        for piece in pieces:
+            st.checkbox(packed_label(piece, count), key=f"packed_{piece.item.id if piece.item else piece.name}")
+
+    with st.expander("What to wear each day", expanded=count <= TRIP_DEFAULT_DAYS):
+        for day in result.days:
+            with st.container(border=True):
+                st.markdown(f"**{day.day:%A %d %B}**")
+                st.caption(packing.outline(day.forecast, units))
+                st.write(", ".join(piece.name for piece in day.pieces))
+
+
+def trip_tab(units: weather.Units, offset: int) -> None:
+    st.caption(
+        f"Pick where you are going and when, up to {weather.MAX_FORECAST_DAYS} days from today. You get one "
+        "packing list from your own wardrobe that covers every day, with pieces worn again the way people "
+        "do when travelling: shoes and coats all trip, bottoms a few days, tops twice with a day off between."
+    )
+    saved = saved_preferences()
+    place = st.text_input(
+        "Where to",
+        value=saved["trip_city"],
+        placeholder="For example: Lisbon",
+        max_chars=weather.MAX_PLACE_LENGTH,
+        key="trip_city",
+    ).strip()
+    if not place:
+        st.info("Type where you are going to get a packing list.")
+        return
+
+    try:
+        with st.spinner("Fetching the forecast..."):
+            matches = find_locations(place)
+            if not matches:
+                st.warning(f'No place found called "{place}". Check the spelling or try a bigger city nearby.')
+                return
+            location = pick_location(matches, saved["trip_location"], st, "trip_location")
+            remember("trip_city", place)
+            remember("trip_location", location.label)
+            payload = load_forecast(location.latitude, location.longitude)
+            days = weather.available_days(payload)
+    except weather.WeatherError as error:
+        st.error(str(error))
+        st.button("Try again", key="trip_retry")  # failed lookups are never cached, so a rerun retries
+        return
+
+    chosen = trip_dates(days)
+    st.session_state.setdefault("trip_occasion", ANY_OCCASION)
+    choice = st.segmented_control(
+        "What is the trip for?",
+        OCCASION_CHOICES,
+        key="trip_occasion",
+        help="A work trip skips sporty pieces, and a gym trip skips dressy ones.",
+    )
+    occasion = choice if choice in style.OCCASIONS else ""
+    if not chosen:
+        st.info("Pick the first and last day of the trip.")
+        return
+
+    try:
+        items = wardrobe.list_items()
+        forecasts = [weather.personalise(weather.parse_day(payload, day), offset) for day in chosen]
+        result = packing.build(forecasts, items, occasion)
+    except (wardrobe.WardrobeError, weather.WeatherError, packing.PackingError) as error:
+        st.error(str(error))
+        return
+    if not items:
+        st.caption(
+            "Your wardrobe is empty, so this is general advice. Add your clothes in the Wardrobe tab "
+            "to pack from what you own."
+        )
+    show_packing_list(location, result, units)
 
 
 def show_recommendation(result: recommender.Recommendation, forecast: weather.DayForecast, occasion: str) -> None:
@@ -703,11 +839,14 @@ def main() -> None:
     st.title("Weather Wardrobe")
     st.caption("The whole day's weather, and what to wear for it from your own wardrobe.")
 
-    forecast, clothes = st.tabs(["Forecast", "Wardrobe"])
+    place, units, offset, day_choice = sidebar()
+    forecast, clothes, trip = st.tabs(["Forecast", "Wardrobe", "Trip"])
     with forecast:
-        forecast_tab()
+        forecast_tab(place, units, offset, day_choice)
     with clothes:
         wardrobe_tab()
+    with trip:
+        trip_tab(units, offset)
 
 
 main()

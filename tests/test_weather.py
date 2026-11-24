@@ -140,6 +140,19 @@ class NetworkTests(unittest.TestCase):
                 with self.assertRaises(weather.WeatherError):
                     weather.fetch_forecast(48.85, 2.35)
 
+    def test_fetch_forecast_asks_for_sixteen_days_by_default(self):
+        with mock.patch("weather.requests.get", return_value=self.fake_response({"hourly": {}})) as get:
+            weather.fetch_forecast(48.85, 2.35)
+        self.assertEqual(get.call_args.kwargs["params"]["forecast_days"], 16)
+
+    def test_fetch_forecast_rejects_a_day_count_open_meteo_does_not_offer(self):
+        with mock.patch("weather.requests.get") as get:
+            for bad in (0, 17, 2.0, True, "16"):
+                with self.subTest(days=bad):
+                    with self.assertRaises(weather.WeatherError):
+                        weather.fetch_forecast(48.85, 2.35, bad)
+        get.assert_not_called()
+
     def test_fetch_forecast_rejects_bad_coordinates(self):
         with mock.patch("weather.requests.get") as get:
             with self.assertRaises(weather.WeatherError):

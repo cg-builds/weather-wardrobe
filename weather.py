@@ -15,6 +15,7 @@ GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 TIMEOUT_SECONDS = 10
 MAX_PLACE_LENGTH = 100
+MAX_FORECAST_DAYS = 16  # the furthest ahead Open-Meteo forecasts, today included
 
 HOURLY_FIELDS = (
     "temperature_2m",
@@ -204,10 +205,13 @@ def geocode(place: str, limit: int = 5) -> list[Location]:
     return locations
 
 
-def fetch_forecast(latitude: float, longitude: float, days: int = 2) -> dict:
-    """Fetch the raw hourly forecast in the location's own time zone."""
+def fetch_forecast(latitude: float, longitude: float, days: int = MAX_FORECAST_DAYS) -> dict:
+    """Fetch the raw hourly forecast in the location's own time zone, for today and the
+    days after it (days in total, up to MAX_FORECAST_DAYS)."""
     if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise WeatherError("Those coordinates are not on Earth.")
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_FORECAST_DAYS:
+        raise WeatherError(f"The forecast covers 1 to {MAX_FORECAST_DAYS} days.")
     return _get_json(
         FORECAST_URL,
         {

@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import sys
 import tempfile
 import unittest
@@ -637,18 +638,101 @@ class WearHistoryTests(AppTestCase):
         self.assertNotIn("Just right", [b.label for b in app.button])
 
 
-def two_day_weather(url, params=None, timeout=None):
-    """fake_weather, with the same hours again for the day after DAY."""
+class TripTests(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ollama_is_down()  # the packing list is plain rules and must not need Ollama
+        self.start(mock.patch("requests.get", side_effect=lambda *a, **k: weather_for_days(6, *a, **k)))
+
+    def add_clothes(self):
+        wardrobe.add_item("White tee", "Top", 2, False, colour="White")
+        wardrobe.add_item("Grey tee", "Top", 2, False, colour="Grey")
+        wardrobe.add_item("Navy jeans", "Bottom", 3, False, colour="Navy")
+        wardrobe.add_item("Grey hoodie", "Mid layer", 3, False, colour="Grey")
+        wardrobe.add_item("Navy rain jacket", "Outerwear", 2, True, colour="Navy")
+        wardrobe.add_item("White trainers", "Footwear", 3, False, colour="White")
+
+    def open_trip(self):
+        wardrobe.set_setting("trip_city", "Testville")
+        return self.open_app(city="")
+
+    def test_trip_tab_asks_where_to_go(self):
+        app = self.open_app(city="")
+        self.assertIn("Type where you are going to get a packing list.", self.texts(app.info))
+
+    def test_packing_list_covers_the_first_four_days_from_the_wardrobe(self):
+        self.add_clothes()
+        app = self.open_trip()
+        self.assertIn("Packing list for Testville", self.texts(app.subheader))
+        self.assertIn(
+            "Wed 11 Nov to Sat 14 Nov, 4 days. 6 things to pack, 6 from your wardrobe. Tick them off as they go in the bag.",
+            self.texts(app.caption),
+        )
+        labels = [box.label for box in app.checkbox]
+        self.assertIn("Navy rain jacket, worn every day", labels)  # rain every evening
+        self.assertIn("White tee, worn 2 of 4 days", labels)
+        self.assertIn("Grey tee, worn 2 of 4 days", labels)
+        self.assertIn("Navy jeans, worn every day", labels)  # the only bottoms, so a wash is suggested below
+        self.assertIn("Light rain, feels like 3°C to 11°C, 80% chance of rain", self.texts(app.caption))
+        self.assertTrue(any("not enough bottoms for 4 days" in text for text in self.texts(app.warning)))
+
+    def test_a_longer_trip_says_when_to_plan_a_wash(self):
+        self.add_clothes()
+        app = self.open_trip()
+        app = app.date_input(key="trip_dates").set_value((DAY, DAY + timedelta(days=5))).run()
+        self.assertEqual([str(e.value) for e in app.exception], [])
+        self.assertTrue(any("6 days." in text for text in self.texts(app.caption)))
+        self.assertTrue(any("not enough tops for 6 days" in text for text in self.texts(app.warning)))
+        headings = [text for text in self.texts(app.markdown) if re.fullmatch(r"\*\*\w+day \d+ November\*\*", text)]
+        self.assertEqual(len(headings), 6)  # one plan for each day of the trip
+
+    def test_empty_wardrobe_gets_general_suggestions(self):
+        app = self.open_trip()
+        self.assertTrue(any("Your wardrobe is empty, so this is general advice." in text for text in self.texts(app.caption)))
+        self.assertIn("Any top, pack 2. Not in your wardrobe, a general suggestion.", [box.label for box in app.checkbox])
+
+    def test_ticking_a_piece_keeps_it_ticked(self):
+        self.add_clothes()
+        app = self.open_trip()
+        (box,) = [box for box in app.checkbox if box.label.startswith("White trainers")]
+        app = box.check().run()
+        (box,) = [box for box in app.checkbox if box.label.startswith("White trainers")]
+        self.assertTrue(box.value)
+
+    def test_weather_service_down_on_the_trip_tab(self):
+        self.start(mock.patch("requests.get", side_effect=requests.ConnectionError("no internet")))
+        app = self.open_trip()
+        self.assertEqual(self.texts(app.error), ["Could not reach the weather service. Check your internet connection."])
+        self.assertIsNotNone(app.button(key="trip_retry"))
+
+    def test_trip_city_is_remembered(self):
+        app = self.open_app(city="")
+        app = app.text_input(key="trip_city").input("Testville").run()
+        self.assertIn("Packing list for Testville", self.texts(app.subheader))
+        self.assertEqual(wardrobe.get_setting("trip_city"), "Testville")
+
+
+def weather_for_days(count, url, params=None, timeout=None):
+    """fake_weather, with the same hours repeated for each of count days from DAY."""
     response = fake_weather(url, params, timeout)
     data = response.json.return_value
     if "hourly" in data:
-        tomorrow = (DAY + timedelta(days=1)).isoformat()
         hourly = data["hourly"]
-        hourly["time"] += [stamp.replace(DAY.isoformat(), tomorrow) for stamp in hourly["time"]]
+        one_day = hourly["time"]
+        hourly["time"] = [
+            stamp.replace(DAY.isoformat(), (DAY + timedelta(days=offset)).isoformat())
+            for offset in range(count)
+            for stamp in one_day
+        ]
         for field in hourly:
             if field != "time":
-                hourly[field] = hourly[field] * 2
+                hourly[field] = hourly[field] * count
     return response
+
+
+def two_day_weather(url, params=None, timeout=None):
+    """fake_weather, with the same hours again for the day after DAY."""
+    return weather_for_days(2, url, params, timeout)
 
 
 if __name__ == "__main__":

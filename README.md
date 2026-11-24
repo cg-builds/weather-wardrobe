@@ -17,6 +17,8 @@ All AI runs locally through Ollama, so your wardrobe photos never leave your com
 - Flip "In the wash" on dirty clothes and they are left out until you click "Laundry done".
 - The app logs what you wore, shows how often and how recently you wore each item,
   and avoids picking the same top or bottom again straight away.
+- Going away? Pick a city and dates up to 16 days ahead, and the Trip tab builds one
+  packing list from your wardrobe that covers every day, wearing pieces again sensibly.
 - No clothes added yet, or nothing suitable? You still get general advice
   ("Any light waterproof jacket").
 
@@ -62,8 +64,29 @@ app, and close it to stop the app.
 5. In the Wardrobe tab, switch on "In the wash" for dirty clothes. Click "Laundry done"
    when they are clean again.
 
-The app remembers your city, your settings, how you feel the weather and the day's
-recommendation.
+6. Going on a trip? Open the Trip tab, type where you are going and pick the first and last
+   day. Tick pieces off as they go in the bag.
+
+The app remembers your city, your trip city, your settings, how you feel the weather and
+the day's recommendation.
+
+## How the trip packing list works
+
+The Trip tab uses fixed rules in `packing.py`, not the AI model, so it is instant and works
+without Ollama. Each day is dressed for how it feels to you (the sidebar setting counts):
+
+- A top, a bottom (or a dress if you have no tops or no bottoms) and shoes every day.
+- A mid layer when the coldest part of the day feels below 15°C, a coat below 10°C or in
+  rain or wind, and a warm hat or gloves below 3°C. Rain picks a waterproof jacket, or an
+  umbrella if your coat is not waterproof.
+- Pieces are worn again the way people do when travelling: shoes, coats and accessories all
+  trip, bottoms up to 3 days, mid layers up to 4, tops twice with a day off in between.
+  Something already in the bag is reused before another piece is packed.
+- If the trip is longer than your clothes cover, the list says so and suggests a wash.
+- The occasion and the colour rules from `style.py` still apply.
+- Clothes in the wash are included, with a reminder to wash them before you go.
+
+The temperatures and the re-wear limits are tables at the top of `packing.py`.
 
 ## What the occasions mean
 
@@ -126,8 +149,8 @@ To back up or move your wardrobe, copy the `data` folder. To start over, delete 
 
 ## Privacy
 
-- The only thing sent over the internet is the city name you type and its coordinates,
-  to Open-Meteo, to get the forecast.
+- The only things sent over the internet are the city names you type (home and trip) and
+  their coordinates, to Open-Meteo, to get the forecast.
 - Your wardrobe and photos stay in the `data` folder on your PC.
 - Photos are read by Ollama running on your own PC (address 127.0.0.1). They are never uploaded.
 - Recommendations are also made by Ollama on your PC, from the forecast and your wardrobe list.
@@ -157,5 +180,6 @@ Start the app without the launcher:
 | `tagger.py` | Asks a vision model to describe a clothing photo, including its style, and checks its answer |
 | `recommender.py` | Asks a text model for a layered outfit and checks it against the wardrobe |
 | `style.py` | Fixed rules for colour, pattern and formality, and the swaps that fix a clash |
+| `packing.py` | Fixed rules that turn a trip's forecast and the wardrobe into one packing list |
 | `tests\` | Unit tests, plus app-level tests that run the real screen with fake services |
 | `tools\check.cmd` | One command to verify the project |
