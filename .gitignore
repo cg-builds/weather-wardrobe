@@ -5,3 +5,14 @@ __pycache__/
 data/
 # Sample clothing photos for trying the app by hand, kept off GitHub
 tests/images/
+
+# Local AI tooling (kept on disk, not part of the project)
+.claude/
+.cursor/
+.taste-skill/
+.impeccable/
+.ai-memory.toml
+opencode.json
+AGENTS.md
+CLAUDE.md
+PRODUCT.md
