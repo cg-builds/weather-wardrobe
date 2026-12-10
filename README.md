@@ -22,6 +22,20 @@ All AI runs locally through Ollama, so your wardrobe photos never leave your com
 - No clothes added yet, or nothing suitable? You still get general advice
   ("Any light waterproof jacket").
 
+## Demo
+
+[![Weather Wardrobe explainer: a forecast with a big temperature swing, a photo read by the vision model, a layered outfit and a trip packing list](docs/media/weather-wardrobe-explainer-60s-preview.webp)](docs/media/weather-wardrobe-explainer-60s.mp4)
+
+**One-minute explainer:** [docs/media/weather-wardrobe-explainer-60s.mp4](docs/media/weather-wardrobe-explainer-60s.mp4) (1920x1080, no sound, with captions). The waits for the model are shortened, and the video says so where it happens.
+
+Recorded with sample clothing photos from Unsplash, live Open-Meteo forecasts for Denver and Seattle, and real answers from `mistral-small3.2:24b` running in Ollama.
+
+| | |
+| --- | --- |
+| ![Forecast for the day with an hour by hour strip and a warning about a 30°F swing](docs/img/forecast.png) | ![Layered outfit with a plan for the morning, afternoon and evening](docs/img/outfit.png) |
+| ![Add an item: the vision model filled in the name, category, warmth and style from a photo](docs/img/add-item.png) | ![Wardrobe with photos, style details and wear history](docs/img/wardrobe.png) |
+| ![Morning, afternoon and evening, each with feels like temperature, wind and rain](docs/img/day.png) | ![Trip packing list for Seattle, with how many days each piece is worn](docs/img/trip.png) |
+
 ## What you need
 
 - Windows 10 or 11
