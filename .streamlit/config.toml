@@ -16,9 +16,10 @@ enableStaticServing = true
 # Only the settings menu in the top right; no Deploy button for a private home app.
 toolbarMode = "minimal"
 
-# Look: "warmth is type weight". One variable face, Roboto Flex, served from static/.
-# Bone paper, ink text, one foundry orange that owns the sidebar and marks warnings.
-# app.css carries the few rules the theme cannot express (the weight scale, the big range).
+# Look: "colour is the data". The day is a shade card of hourly colour wraps, and every
+# garment carries a wrap of its own colour. Roboto Flex is served from static/.
+# Cool white ground, ink text and sidebar, blue for actions, marigold for warnings.
+# app.css lays out the colour wraps, which the theme cannot express.
 [[theme.fontFaces]]
 family = "Roboto Flex"
 url = "app/static/RobotoFlex-latin.woff2"
@@ -29,41 +30,41 @@ base = "light"
 font = "'Roboto Flex', 'Segoe UI', sans-serif"
 headingFont = "'Roboto Flex', 'Segoe UI', sans-serif"
 baseFontSize = 16
-headingFontSizes = ["1.75rem", "1.5rem", "1.375rem", "1.125rem", "1rem", "0.875rem"]
-headingFontWeights = [850, 800, 760, 700, 650, 600]
-metricValueFontSize = "2.5rem"
-primaryColor = "#111111"
-backgroundColor = "#F6F6F4"
-secondaryBackgroundColor = "#EBEBE7"
-textColor = "#111111"
-linkColor = "#C2410C"
-borderColor = "#DCDCD6"
-baseRadius = "4px"
-buttonRadius = "4px"
+headingFontSizes = ["1.625rem", "1.375rem", "1.25rem", "1.125rem", "1rem", "0.875rem"]
+headingFontWeights = [800, 800, 800, 600, 600, 600]
+metricValueFontSize = "2.25rem"
+primaryColor = "#2B59C3"
+backgroundColor = "#F3F4F6"
+secondaryBackgroundColor = "#E7E9EE"
+textColor = "#15171C"
+linkColor = "#2B59C3"
+borderColor = "#D3D6DD"
+baseRadius = "0px"
+buttonRadius = "0px"
 showSidebarBorder = false
-# Warnings (weather alerts and heads-ups) sit on a pale orange tint with ink text,
-# so the solid orange stays the sidebar's alone.
-yellowColor = "#C2410C"
-yellowBackgroundColor = "#FFE3D6"
-yellowTextColor = "#111111"
-# Information stays quiet: a warm grey step with ink text.
-blueColor = "#111111"
-blueBackgroundColor = "#EBEBE7"
-blueTextColor = "#111111"
-greenColor = "#2F6B34"
-greenBackgroundColor = "#E2EEDF"
-greenTextColor = "#1F4D23"
-redColor = "#B42318"
-redBackgroundColor = "#FBE3DF"
-redTextColor = "#8A1C12"
-chartCategoricalColors = ["#111111", "#FF5A1F"]
+# Warnings (weather alerts and heads-ups) are solid marigold with ink text.
+yellowColor = "#15171C"
+yellowBackgroundColor = "#F2C230"
+yellowTextColor = "#15171C"
+# Information and style notes: a pale blue step with ink text.
+blueColor = "#2B59C3"
+blueBackgroundColor = "#E1E9FA"
+blueTextColor = "#15171C"
+# Good news (steady weather, saved) on a pale teal step.
+greenColor = "#127C77"
+greenBackgroundColor = "#D3F1EE"
+greenTextColor = "#0B4F4A"
+redColor = "#B4202F"
+redBackgroundColor = "#FBE0E3"
+redTextColor = "#7F1220"
+chartCategoricalColors = ["#2B59C3", "#F07A2A"]
 
 [theme.sidebar]
-backgroundColor = "#FF5A1F"
-secondaryBackgroundColor = "#FFE3D6"
-textColor = "#111111"
-primaryColor = "#111111"
-linkColor = "#111111"
-borderColor = "#111111"
-codeTextColor = "#111111"
-codeBackgroundColor = "#FFE3D6"
+backgroundColor = "#15171C"
+secondaryBackgroundColor = "#2A2E37"
+textColor = "#FFFFFF"
+primaryColor = "#F2C230"
+linkColor = "#F2C230"
+borderColor = "#3A3F4A"
+codeTextColor = "#FFFFFF"
+codeBackgroundColor = "#2A2E37"

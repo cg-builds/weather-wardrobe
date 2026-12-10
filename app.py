@@ -22,6 +22,7 @@ import weather
 METRIC_LABEL = "Metric (°C, km/h)"
 IMPERIAL_LABEL = "Imperial (°F, mph)"
 GRID_COLUMNS = 3
+OUTFIT_COLUMNS = 2  # pieces of a recommended outfit per row; each carries a sentence of reasoning
 # Style details may be left unknown, shown as "Not set".
 COLOUR_CHOICES = ("", *wardrobe.COLOURS)
 PATTERN_CHOICES = ("", *wardrobe.PATTERNS)
@@ -40,14 +41,43 @@ TRIP_DEFAULT_DAYS = 4  # a new trip starts as today and the next three days
 # The model offered for download when no installed model can do a kind of job, with its size.
 STARTER_MODELS = {"text": ("llama3.2", "about 2 GB"), "vision": ("llama3.2-vision", "about 8 GB")}
 GIGABYTE = 1_000_000_000
-# The look: warmth is type weight. app.css holds the weights; .streamlit/config.toml the colours.
+# The look: colour is the data. app.css holds the layout of the colour wraps;
+# .streamlit/config.toml the theme colours and the font.
 STYLESHEET = Path(__file__).with_name("app.css")
-# How cold a feels like temperature is, on the 1 to 5 scale clothing warmth uses (5 is coldest).
-# Each pair is (below this many °C, level); anything warmer than the last limit is level 1.
-# The day's range is set heavier the colder it feels: this weight at or below the cold limit,
-# that weight at or above the warm limit, and in proportion between them.
-RANGE_COLD_C, RANGE_HEAVY = -5, 950
-RANGE_WARM_C, RANGE_LIGHT = 25, 150
+# The shade scale for feels like temperatures: (below this many °C, name, colour).
+# Anything at or above the last limit takes the last shade.
+SHADES = (
+    (-8, "Bitter", "#1E3F9E"),
+    (-3, "Freezing", "#2B59C3"),
+    (2, "Frosty", "#4F8FE0"),
+    (6, "Cold", "#36B3D9"),
+    (10, "Chilly", "#19A7A0"),
+    (14, "Cool", "#5DBB63"),
+    (18, "Mild", "#B5D33D"),
+    (23, "Warm", "#F2C230"),
+    (31, "Hot", "#F07A2A"),
+    (float("inf"), "Scorching", "#D7263D"),
+)
+# A swatch for each clothing colour the wardrobe knows.
+COLOUR_SWATCHES = {
+    "Black": "#1B1B1F",
+    "White": "#FAFAF7",
+    "Grey": "#8E9196",
+    "Navy": "#1F2A44",
+    "Beige": "#D8C3A0",
+    "Brown": "#6B4426",
+    "Denim": "#3E5C8A",
+    "Olive": "#6B7038",
+    "Red": "#C62B2B",
+    "Orange": "#EE7A2A",
+    "Yellow": "#F2C230",
+    "Green": "#2E8B57",
+    "Blue": "#2F6FD6",
+    "Purple": "#6D3FA6",
+    "Pink": "#F08CB4",
+    "Burgundy": "#7A1F35",
+}
+INK, PAPER = "#15171C", "#FFFFFF"
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -114,55 +144,108 @@ def remember(key: str, value: str) -> None:
         pass
 
 
-def range_weight(temp_c: float) -> int:
-    """The font weight for a feels like temperature: heavier the colder it feels, so the
-    heavier the figure, the warmer the clothes it calls for."""
-    share = (temp_c - RANGE_COLD_C) / (RANGE_WARM_C - RANGE_COLD_C)
-    share = min(max(share, 0.0), 1.0)
-    return round(RANGE_HEAVY - share * (RANGE_HEAVY - RANGE_LIGHT))
+def shade(feels_like_c: float) -> tuple[str, str]:
+    """The shade name and colour for a feels like temperature in °C."""
+    for limit, name, colour in SHADES:
+        if feels_like_c < limit:
+            return name, colour
+    return SHADES[-1][1], SHADES[-1][2]
 
 
-def warmth_key(rating: int, suffix: str) -> str:
-    """Container key that sets a clothing name at its warmth (see app.css). 0 means no rating."""
-    return f"warmth{rating if rating in wardrobe.WARMTH_LABELS else 0}_{suffix}"
+def _luminance(colour: str) -> float:
+    """Relative luminance of a #RRGGBB colour, as WCAG defines it."""
+    channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
 
 
-def warmth_scale() -> None:
-    """The legend for the weights: each warmth level's name, set at its own weight."""
-    levels = "".join(
-        f'<li class="ww-l{rating}">{html.escape(label)}</li>' for rating, label in wardrobe.WARMTH_LABELS.items()
+def text_on(colour: str) -> str:
+    """Ink or white, whichever reads better on the colour. Never a grey."""
+    light = _luminance(colour)
+    ink_contrast = (light + 0.05) / (_luminance(INK) + 0.05)
+    white_contrast = (_luminance(PAPER) + 0.05) / (light + 0.05)
+    return INK if ink_contrast >= white_contrast else PAPER
+
+
+def wrap(colour: str, label: str, extra: str = "") -> str:
+    """One colour wrap: a solid block with its label in ink or white."""
+    return (
+        f'<div class="ww-wrap{extra}" style="background:{colour};color:{text_on(colour)}">'
+        f"{html.escape(label)}</div>"
     )
-    st.html(f'<ul class="ww-scale"><li class="ww-scale-lead">Heavier names are warmer clothes:</li>{levels}</ul>')
 
 
-def range_figure(forecast: weather.DayForecast, units: weather.Units) -> None:
-    """The day's low and high at poster size. Each figure's weight follows the coldest and the
-    warmest the day feels to the user (the same feels like values the parts of the day use),
-    so moving the feels like slider makes the day visibly heavier or lighter."""
-    symbol = "°F" if units.imperial else "°C"
+def shade_band(forecast: weather.DayForecast, units: weather.Units) -> None:
+    """The signature: the day as a shade card, one wrap per hour coloured by how it feels to you.
+    Only the hours the parts of the day cover, so the band matches the date line above it."""
+    first, last = forecast.periods[0].start_hour, forecast.periods[-1].end_hour
+    hours = [point for point in forecast.hourly if first <= point.hour <= last] or list(forecast.hourly)
+    wraps = "".join(
+        f'<div class="ww-hour" style="background:{colour};color:{text_on(colour)}" '
+        f'title="{point.hour:02d}:00, {name.lower()}, feels like {html.escape(units.temp(point.feels_like))}">'
+        f"<span>{point.hour:02d}</span></div>"
+        for point in hours
+        for name, colour in [shade(point.feels_like)]
+    )
+    names = list(dict.fromkeys(shade(point.feels_like)[0] for point in hours))
+    label = f"Hourly feels like, from {names[0].lower()} to {names[-1].lower()}" if names else "Hourly feels like"
+    st.html(f'<div class="ww-band" role="img" aria-label="{html.escape(label)}">{wraps}</div>')
+    shade_key(set(names), units)
+
+
+def shade_key(present: set[str], units: weather.Units) -> None:
+    """The whole scale in order, coldest first, so any one colour can be placed.
+    The shades the day reaches stand taller than the rest."""
+    steps = []
+    lower = None
+    for limit, name, colour in SHADES:
+        if lower is None:
+            span = f"below {units.temp(limit)}"
+        elif limit == float("inf"):
+            span = f"{units.temp(lower)} and above"
+        else:
+            span = f"{units.temp(lower)} to {units.temp(limit)}"
+        lower = limit
+        today = " ww-key-today" if name in present else ""
+        steps.append(
+            f'<li class="ww-key-step{today}" style="background:{colour};color:{text_on(colour)}" '
+            f'title="{html.escape(name)}, feels like {html.escape(span)}">{html.escape(name)}</li>'
+        )
+    st.html(f'<ol class="ww-key" aria-label="Shade scale, coldest first">{"".join(steps)}</ol>')
+
+
+def range_chips(forecast: weather.DayForecast, units: weather.Units) -> None:
+    """The day's low and high as two shade chips, coloured by the coldest and warmest it feels."""
     feels = [point.feels_like for point in forecast.hourly] or [
         forecast.temp_min + forecast.feel_offset,
         forecast.temp_max + forecast.feel_offset,
     ]
-    figures = []
-    for temp, feel in ((forecast.temp_min, min(feels)), (forecast.temp_max, max(feels))):
-        weight = range_weight(feel)
-        figures.append(f'<span style="font-weight:{weight}">{round(units.temp_value(temp))}</span>')
-    label = f"Low {units.temp(forecast.temp_min)}, high {units.temp(forecast.temp_max)}"
+    chips = []
+    for title, temp, feel in (("Low", forecast.temp_min, min(feels)), ("High", forecast.temp_max, max(feels))):
+        name, colour = shade(feel)
+        chips.append(
+            f'<div class="ww-chip"><div class="ww-chip-swatch" style="background:{colour};color:{text_on(colour)}">'
+            f"{html.escape(name)}</div><p><span>{title}</span><strong>{html.escape(units.temp(temp))}</strong></p></div>"
+        )
     st.html(
-        f'<p class="ww-range" role="img" aria-label="{html.escape(label)}">{figures[0]}'
-        f'<span class="ww-dash" aria-hidden="true">&ndash;</span>{figures[1]}'
-        f'<span class="ww-unit" aria-hidden="true">{symbol}</span></p>'
-        f'<p class="ww-range-note">A swing of <strong>{units.temp_delta(forecast.swing)}</strong> '
-        "from the coldest hour to the warmest. Heavier figures mean dress warmer.</p>"
+        f'<div class="ww-range">{"".join(chips)}<p class="ww-range-note">A swing of '
+        f"<strong>{html.escape(units.temp_delta(forecast.swing))}</strong> from the coldest hour to the warmest.</p></div>"
     )
+
+
+def colour_wrap(item: wardrobe.Item | None) -> None:
+    """A wrap of the garment's own colour, named, under its photo. Nothing when the colour is unknown."""
+    colour = style.colour_of(item) if item else ""
+    if colour in COLOUR_SWATCHES:
+        st.html(wrap(COLOUR_SWATCHES[colour], colour, " ww-wrap-white" if colour == "White" else ""))
 
 
 def show_forecast(location: weather.Location, forecast: weather.DayForecast, units: weather.Units) -> None:
     st.subheader(location.label)
     st.caption(f"{forecast.day:%A %d %B %Y}, 06:00 to 23:00 local time")
 
-    range_figure(forecast, units)
+    shade_band(forecast, units)
+    range_chips(forecast, units)
     if forecast.feel_offset:
         st.caption(
             f"Feels like values are adjusted for you: {feel_label(forecast.feel_offset, units)} "
@@ -177,16 +260,12 @@ def show_forecast(location: weather.Location, forecast: weather.DayForecast, uni
 
 
 def show_periods(forecast: weather.DayForecast, units: weather.Units) -> None:
-    """The day in parts, after the outfit: detail to check, not the headline. Each feels like
-    figure is set on the same weight scale as the range at the top."""
+    """The day in parts, after the outfit: detail to check, not the headline. Each part opens
+    with a wrap in the shade of how it feels, the same scale as the hourly band."""
     st.subheader("The day in detail")
-    weights = "".join(
-        f".st-key-period_{index} [data-testid='stMetricValue']{{font-weight:{range_weight(period.feels_like)}}}"
-        for index, period in enumerate(forecast.periods)
-    )
-    st.html(f"<style>{weights}</style>")
     for index, (column, period) in enumerate(zip(st.columns(len(forecast.periods)), forecast.periods)):
-        with column, st.container(key=f"period_{index}"):
+        with column, st.container(border=True, key=f"period_{index}"):
+            st.html(wrap(shade(period.feels_like)[1], shade(period.feels_like)[0], " ww-wrap-top"))
             st.markdown(f"**{period.name}**")
             st.caption(period.hours)
             st.metric("Feels like", units.temp(period.feels_like))
@@ -306,6 +385,22 @@ def packed_label(piece: packing.PackedPiece, trip_days: int) -> str:
     return f"{piece.name}, {worn}"
 
 
+def trip_band(result: packing.PackingList) -> None:
+    """The trip as a shade card: one wrap per day, coloured by the day's average feels like."""
+    wraps = []
+    for day in result.days:
+        feels = [period.feels_like for period in day.forecast.periods]
+        if not feels:
+            continue
+        name, colour = shade(sum(feels) / len(feels))
+        wraps.append(
+            f'<div class="ww-day" style="background:{colour};color:{text_on(colour)}" title="{html.escape(name)}">'
+            f"<span>{day.day:%a}</span>{day.day:%d}<small>{html.escape(name)}</small></div>"
+        )
+    if wraps:
+        st.html(f'<div class="ww-band ww-band-days" role="img" aria-label="Each trip day by how it feels">{"".join(wraps)}</div>')
+
+
 def show_packing_list(location: weather.Location, result: packing.PackingList, units: weather.Units) -> None:
     count = len(result.days)
     first, last = result.days[0].day, result.days[-1].day
@@ -321,6 +416,7 @@ def show_packing_list(location: weather.Location, result: packing.PackingList, u
         st.caption(f"Dressed for how the weather feels to you: {feel_label(offset, units)} than the forecast.")
     for note in result.notes:
         st.warning(note)
+    trip_band(result)
 
     for category in wardrobe.CATEGORIES:
         pieces = [piece for piece in result.pieces if piece.category == category]
@@ -331,7 +427,11 @@ def show_packing_list(location: weather.Location, result: packing.PackingList, u
 
     with st.expander("What to wear each day", expanded=count <= TRIP_DEFAULT_DAYS):
         for day in result.days:
-            with st.container(border=True):
+            with st.container(border=True, key=f"tripday_{day.day:%Y%m%d}"):
+                feels = [period.feels_like for period in day.forecast.periods]
+                name, colour = shade(sum(feels) / len(feels)) if feels else ("", "")
+                if name:
+                    st.html(wrap(colour, name, " ww-wrap-top"))
                 st.markdown(f"**{day.day:%A %d %B}**")
                 st.caption(packing.outline(day.forecast, units))
                 st.write(", ".join(piece.name for piece in day.pieces))
@@ -411,23 +511,22 @@ def show_recommendation(result: recommender.Recommendation, forecast: weather.Da
     for problem in verdict.problems:
         st.info(f"Style note: {problem}")
 
-    warmth_scale()
+    # The outfit as a shade card: each piece's photo sits on a wrap of its own colour.
+    # A fresh row of columns per pair keeps the cards of each row level with each other.
+    width = min(OUTFIT_COLUMNS, max(len(result.pieces), 1))
     for index, piece in enumerate(result.pieces):
-        rating = piece.item.warmth_rating if piece.item else 0
-        with st.container(border=True, key=warmth_key(rating, f"piece_{index}")):
+        if index % width == 0:
+            columns = st.columns(width)
+        with columns[index % width].container(border=True, key=f"piece_{index}"):
             picture = wardrobe.image_file(piece.item) if piece.item else None
             if picture:
-                picture_column, text_column = st.columns([1, 5])
-                picture_column.image(str(picture), width="stretch")
-            else:
-                text_column = st.container()  # no photo: use the full width, no empty gap
-            text_column.markdown(f"**{piece.name}**")
+                st.image(str(picture), width="stretch")
+            colour_wrap(piece.item)
+            st.markdown(f"**{piece.name}**")
             source = "From your wardrobe" if piece.item else "Not in your wardrobe, a general suggestion"
-            text_column.caption(
-                f"{piece.category}. Wear: {recommender.when_label(piece, period_names).lower()}. {source}."
-            )
+            st.caption(f"{piece.category}. Wear: {recommender.when_label(piece, period_names).lower()}. {source}.")
             if piece.reason:
-                text_column.write(piece.reason)
+                st.write(piece.reason)
 
     # Kept close at hand but folded away: people adjust layers as the day goes without being told.
     with st.expander("Through the day", icon=":material/schedule:"):
@@ -463,13 +562,16 @@ def recommendation_section(
             "Everything is in the wash, so this will be general advice. Mark clean clothes in the Wardrobe tab."
         )
 
-    model = pick_model("Outfit recommendations", "text", "text_model")
+    # The occasion leads; the model sits beside it, so the button stays in the first screen.
+    occasion_column, model_column = st.columns([3, 2], vertical_alignment="bottom")
+    with model_column:
+        model = pick_model("Outfit recommendations", "text", "text_model")
     if model is None:
         return
 
     saved = saved_preferences()["occasion"]
     st.session_state.setdefault("occasion", saved if saved in style.OCCASIONS else ANY_OCCASION)
-    choice = st.segmented_control(
+    choice = occasion_column.segmented_control(
         "What is today for?",
         OCCASION_CHOICES,
         key="occasion",
@@ -875,6 +977,7 @@ def show_item(item: wardrobe.Item, wear: wardrobe.Wear | None) -> None:
     picture = wardrobe.image_file(item)
     if picture:
         st.image(str(picture), width="stretch")
+    colour_wrap(item)
     st.markdown(f"**{item.name}**")
     details = f"{item.category}, {item.warmth_label.lower()} ({item.warmth_rating}/5)"
     st.caption(details + (", water resistant" if item.water_resistant else ""))
@@ -941,10 +1044,9 @@ def wardrobe_tab() -> None:
         row = st.container(horizontal=True, vertical_alignment="center")
         row.caption(f"{washing} in the wash, so left out of outfits.")
         row.button("Laundry done", icon=":material/local_laundry_service:", on_click=laundry_done)
-    warmth_scale()
     columns = st.columns(GRID_COLUMNS)
     for index, item in enumerate(items):
-        with columns[index % GRID_COLUMNS].container(border=True, key=warmth_key(item.warmth_rating, f"item_{item.id}")):
+        with columns[index % GRID_COLUMNS].container(border=True, key=f"item_{item.id}"):
             show_item(item, wears.get(item.id))
 
 
