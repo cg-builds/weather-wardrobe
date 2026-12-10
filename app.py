@@ -4,8 +4,10 @@ Run with:  streamlit run app.py
 """
 
 import hashlib
+import html
 import json
 from datetime import date
+from pathlib import Path
 
 import streamlit as st
 
@@ -38,6 +40,14 @@ TRIP_DEFAULT_DAYS = 4  # a new trip starts as today and the next three days
 # The model offered for download when no installed model can do a kind of job, with its size.
 STARTER_MODELS = {"text": ("llama3.2", "about 2 GB"), "vision": ("llama3.2-vision", "about 8 GB")}
 GIGABYTE = 1_000_000_000
+# The look: warmth is type weight. app.css holds the weights; .streamlit/config.toml the colours.
+STYLESHEET = Path(__file__).with_name("app.css")
+# How cold a feels like temperature is, on the 1 to 5 scale clothing warmth uses (5 is coldest).
+# Each pair is (below this many °C, level); anything warmer than the last limit is level 1.
+# The day's range is set heavier the colder it feels: this weight at or below the cold limit,
+# that weight at or above the warm limit, and in proportion between them.
+RANGE_COLD_C, RANGE_HEAVY = -5, 950
+RANGE_WARM_C, RANGE_LIGHT = 25, 150
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -104,14 +114,55 @@ def remember(key: str, value: str) -> None:
         pass
 
 
+def range_weight(temp_c: float) -> int:
+    """The font weight for a feels like temperature: heavier the colder it feels, so the
+    heavier the figure, the warmer the clothes it calls for."""
+    share = (temp_c - RANGE_COLD_C) / (RANGE_WARM_C - RANGE_COLD_C)
+    share = min(max(share, 0.0), 1.0)
+    return round(RANGE_HEAVY - share * (RANGE_HEAVY - RANGE_LIGHT))
+
+
+def warmth_key(rating: int, suffix: str) -> str:
+    """Container key that sets a clothing name at its warmth (see app.css). 0 means no rating."""
+    return f"warmth{rating if rating in wardrobe.WARMTH_LABELS else 0}_{suffix}"
+
+
+def warmth_scale() -> None:
+    """The legend for the weights: each warmth level's name, set at its own weight."""
+    levels = "".join(
+        f'<li class="ww-l{rating}">{html.escape(label)}</li>' for rating, label in wardrobe.WARMTH_LABELS.items()
+    )
+    st.html(f'<ul class="ww-scale"><li class="ww-scale-lead">Heavier names are warmer clothes:</li>{levels}</ul>')
+
+
+def range_figure(forecast: weather.DayForecast, units: weather.Units) -> None:
+    """The day's low and high at poster size. Each figure's weight follows the coldest and the
+    warmest the day feels to the user (the same feels like values the parts of the day use),
+    so moving the feels like slider makes the day visibly heavier or lighter."""
+    symbol = "°F" if units.imperial else "°C"
+    feels = [point.feels_like for point in forecast.hourly] or [
+        forecast.temp_min + forecast.feel_offset,
+        forecast.temp_max + forecast.feel_offset,
+    ]
+    figures = []
+    for temp, feel in ((forecast.temp_min, min(feels)), (forecast.temp_max, max(feels))):
+        weight = range_weight(feel)
+        figures.append(f'<span style="font-weight:{weight}">{round(units.temp_value(temp))}</span>')
+    label = f"Low {units.temp(forecast.temp_min)}, high {units.temp(forecast.temp_max)}"
+    st.html(
+        f'<p class="ww-range" role="img" aria-label="{html.escape(label)}">{figures[0]}'
+        f'<span class="ww-dash" aria-hidden="true">&ndash;</span>{figures[1]}'
+        f'<span class="ww-unit" aria-hidden="true">{symbol}</span></p>'
+        f'<p class="ww-range-note">A swing of <strong>{units.temp_delta(forecast.swing)}</strong> '
+        "from the coldest hour to the warmest. Heavier figures mean dress warmer.</p>"
+    )
+
+
 def show_forecast(location: weather.Location, forecast: weather.DayForecast, units: weather.Units) -> None:
     st.subheader(location.label)
     st.caption(f"{forecast.day:%A %d %B %Y}, 06:00 to 23:00 local time")
 
-    low, high, swing = st.columns(3)
-    low.metric("Low", units.temp(forecast.temp_min))
-    high.metric("High", units.temp(forecast.temp_max))
-    swing.metric("Swing", units.temp_delta(forecast.swing))
+    range_figure(forecast, units)
     if forecast.feel_offset:
         st.caption(
             f"Feels like values are adjusted for you: {feel_label(forecast.feel_offset, units)} "
@@ -124,15 +175,27 @@ def show_forecast(location: weather.Location, forecast: weather.DayForecast, uni
     if not alerts:
         st.success("Steady weather all day. No big changes to plan around.")
 
-    for column, period in zip(st.columns(len(forecast.periods)), forecast.periods):
-        with column, st.container(border=True):
+
+def show_periods(forecast: weather.DayForecast, units: weather.Units) -> None:
+    """The day in parts, after the outfit: detail to check, not the headline. Each feels like
+    figure is set on the same weight scale as the range at the top."""
+    st.subheader("The day in detail")
+    weights = "".join(
+        f".st-key-period_{index} [data-testid='stMetricValue']{{font-weight:{range_weight(period.feels_like)}}}"
+        for index, period in enumerate(forecast.periods)
+    )
+    st.html(f"<style>{weights}</style>")
+    for index, (column, period) in enumerate(zip(st.columns(len(forecast.periods)), forecast.periods)):
+        with column, st.container(key=f"period_{index}"):
             st.markdown(f"**{period.name}**")
             st.caption(period.hours)
             st.metric("Feels like", units.temp(period.feels_like))
-            st.write(period.condition)
-            st.write(f"Temp: {units.temp(period.temp_min)} to {units.temp(period.temp_max)}")
-            st.write(f"Wind: {units.speed(period.wind_max)}, gusts {units.speed(period.gust_max)}")
-            st.write(f"Rain: {period.rain_chance}% chance, {units.rain(period.rain_mm)}")
+            st.markdown(
+                f"**{period.condition}**  \n"
+                f"{units.temp(period.temp_min)} to {units.temp(period.temp_max)}  \n"
+                f"Wind {units.speed(period.wind_max)}, gusts {units.speed(period.gust_max)}  \n"
+                f"Rain {period.rain_chance}%, {units.rain(period.rain_mm)}"
+            )
 
     with st.expander("Hourly temperature"):
         st.line_chart(
@@ -210,6 +273,7 @@ def forecast_tab(place: str, units: weather.Units, offset: int, day_choice: str)
 
     show_forecast(location, forecast, units)
     recommendation_section(location, forecast, units, today=forecast.day == days[0])
+    show_periods(forecast, units)
 
 
 def trip_dates(days: list[date]) -> list[date]:
@@ -347,8 +411,10 @@ def show_recommendation(result: recommender.Recommendation, forecast: weather.Da
     for problem in verdict.problems:
         st.info(f"Style note: {problem}")
 
-    for piece in result.pieces:
-        with st.container(border=True):
+    warmth_scale()
+    for index, piece in enumerate(result.pieces):
+        rating = piece.item.warmth_rating if piece.item else 0
+        with st.container(border=True, key=warmth_key(rating, f"piece_{index}")):
             picture = wardrobe.image_file(piece.item) if piece.item else None
             if picture:
                 picture_column, text_column = st.columns([1, 5])
@@ -363,12 +429,13 @@ def show_recommendation(result: recommender.Recommendation, forecast: weather.Da
             if piece.reason:
                 text_column.write(piece.reason)
 
-    st.markdown("**Through the day**")
-    for column, period in zip(st.columns(len(period_names)), forecast.periods):
-        with column, st.container(border=True):
-            st.markdown(f"**{period.name}**")
-            st.caption(period.hours)
-            st.markdown("\n".join(f"- {piece.name}" for piece in result.worn_in(period.name)) or "Nothing listed.")
+    # Kept close at hand but folded away: people adjust layers as the day goes without being told.
+    with st.expander("Through the day", icon=":material/schedule:"):
+        for column, period in zip(st.columns(len(period_names)), forecast.periods):
+            with column:
+                st.markdown(f"**{period.name}**")
+                st.caption(period.hours)
+                st.markdown("\n".join(f"- {piece.name}" for piece in result.worn_in(period.name)) or "Nothing listed.")
 
 
 def recommendation_section(
@@ -874,19 +941,24 @@ def wardrobe_tab() -> None:
         row = st.container(horizontal=True, vertical_alignment="center")
         row.caption(f"{washing} in the wash, so left out of outfits.")
         row.button("Laundry done", icon=":material/local_laundry_service:", on_click=laundry_done)
+    warmth_scale()
     columns = st.columns(GRID_COLUMNS)
     for index, item in enumerate(items):
-        with columns[index % GRID_COLUMNS].container(border=True):
+        with columns[index % GRID_COLUMNS].container(border=True, key=warmth_key(item.warmth_rating, f"item_{item.id}")):
             show_item(item, wears.get(item.id))
 
 
 def main() -> None:
-    st.set_page_config(page_title="Weather Wardrobe", layout="centered")
-    st.title("Weather Wardrobe")
-    st.caption("The whole day's weather, and what to wear for it from your own wardrobe.")
+    st.set_page_config(page_title="Weather Wardrobe", page_icon=":material/checkroom:", layout="centered")
+    st.html(STYLESHEET)
+    with st.container(key="masthead"):
+        st.title("Weather Wardrobe")
+        st.caption("The whole day's weather, and what to wear for it from your own wardrobe.")
 
     place, units, offset, day_choice = sidebar()
-    forecast, clothes, trip = st.tabs(["Forecast", "Wardrobe", "Trip"])
+    forecast, clothes, trip = st.tabs(
+        [":material/partly_cloudy_day: Forecast", ":material/checkroom: Wardrobe", ":material/luggage: Trip"]
+    )
     with forecast:
         forecast_tab(place, units, offset, day_choice)
     with clothes:

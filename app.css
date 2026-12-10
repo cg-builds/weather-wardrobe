@@ -1,0 +1,135 @@
+/* Weather Wardrobe look: warmth is type weight.
+   Colours, fonts and radii live in .streamlit/config.toml. This file only holds what the theme
+   cannot say: the weight scale, the day's range at poster size and a few browser surfaces.
+   Rules target the st-key-* classes app.py gives its containers, never Streamlit internals,
+   except the metric value and caption, which have no key of their own, and the main block's
+   top padding. */
+
+:root {
+  --ww-ink: #111111;
+  --ww-paper: #F6F6F4;
+  --ww-step: #EBEBE7;
+  --ww-orange: #FF5A1F;
+  --ww-muted: #5C5A55;
+  /* One weight per warmth level, 1 (very light) to 5 (very warm). Cold days use the same scale. */
+  --ww-w1: 160;
+  --ww-w2: 330;
+  --ww-w3: 520;
+  --ww-w4: 740;
+  --ww-w5: 950;
+}
+
+html { -webkit-font-smoothing: antialiased; }
+::selection { background: var(--ww-orange); color: var(--ww-ink); }
+:focus-visible { outline: 2px solid var(--ww-ink); outline-offset: 2px; }
+
+/* Masthead: a compact wordmark, condensed and heavy. */
+.st-key-masthead h1 {
+  font-size: 1.75rem;
+  font-weight: 900;
+  font-variation-settings: "wdth" 78;
+  letter-spacing: -0.02em;
+  padding-bottom: 0;
+}
+
+/* The day's range, low to high, at poster size. Each figure carries its own weight. */
+.ww-range {
+  display: flex;
+  align-items: baseline;
+  gap: 0.06em;
+  margin: 0.25rem 0 0;
+  font-size: clamp(4.5rem, 15vw, 8.75rem);
+  line-height: 0.86;
+  letter-spacing: -0.04em;
+  font-variation-settings: "wdth" 62, "opsz" 144;
+  font-variant-numeric: tabular-nums;
+  color: var(--ww-ink);
+}
+.ww-range .ww-dash { font-weight: 200; padding: 0 0.04em; }
+.ww-range .ww-unit {
+  align-self: flex-start;
+  font-size: 0.34em;
+  font-weight: 600;
+  letter-spacing: 0;
+  margin-left: 0.12em;
+  padding-top: 0.12em;
+}
+.ww-range-note { margin: 0.6rem 0 0; font-size: 1rem; line-height: 1.45; }
+.ww-range-note strong { font-weight: 750; }
+
+/* The warmth scale: the five weights, named. */
+/* "div ul" outranks Streamlit's own list indent. */
+div ul.ww-scale {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.95rem;
+  font-variation-settings: "wdth" 90;
+}
+.ww-scale li { margin: 0; padding: 0; }
+.ww-scale .ww-scale-lead { font-weight: 500; color: var(--ww-muted); }
+.ww-l1 { font-weight: var(--ww-w1); }
+.ww-l2 { font-weight: var(--ww-w2); }
+.ww-l3 { font-weight: var(--ww-w3); }
+.ww-l4 { font-weight: var(--ww-w4); }
+.ww-l5 { font-weight: var(--ww-w5); }
+
+/* Clothing names, in the outfit and in the wardrobe, are set at their warmth. */
+[class*="st-key-warmth"] strong {
+  font-size: 1.375rem;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  font-variation-settings: "wdth" 88;
+}
+[class*="st-key-warmth1_"] strong { font-weight: var(--ww-w1); }
+[class*="st-key-warmth2_"] strong { font-weight: var(--ww-w2); }
+[class*="st-key-warmth3_"] strong { font-weight: var(--ww-w3); }
+[class*="st-key-warmth4_"] strong { font-weight: var(--ww-w4); }
+[class*="st-key-warmth5_"] strong { font-weight: var(--ww-w5); }
+/* A general suggestion has no warmth rating of its own: plain medium. */
+[class*="st-key-warmth0_"] strong { font-weight: 560; }
+
+/* Wardrobe photos share one shape, so every row of cards lines up. */
+[class*="_item_"][class*="st-key-warmth"] img,
+[class*="_piece_"][class*="st-key-warmth"] img {
+  aspect-ratio: 4 / 5;
+  object-fit: cover;
+  border-radius: 2px;
+}
+
+/* Parts of the day: a strip under one ink rule, not boxed cards. The feels like figure's
+   weight is set per card by app.py on the same scale as the range at the top. */
+[class*="st-key-period_"] {
+  border-top: 1px solid var(--ww-ink);
+  padding-top: 0.75rem;
+}
+[class*="st-key-period_"] [data-testid="stMetricValue"] {
+  font-variation-settings: "wdth" 70, "opsz" 72;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+[class*="st-key-period_"] p { font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+/* The metric value holds a paragraph too; it keeps the theme's metric size. */
+[class*="st-key-period_"] [data-testid="stMetricValue"] p { font-size: inherit; }
+
+/* Streamlit's default top padding leaves an empty band above the masthead. */
+[data-testid="stMainBlockContainer"] { padding-top: 2rem; }
+
+@media (max-width: 640px) {
+  /* The sidebar folds away on phones, so the masthead carries the orange instead. */
+  .st-key-masthead {
+    background: var(--ww-orange);
+    /* Bleed to both screen edges past the page's 1rem padding. */
+    width: calc(100% + 2rem);
+    max-width: none;
+    margin: 0 -1rem 1rem;
+    padding: 1.25rem 1rem 1rem;
+  }
+  .st-key-masthead [data-testid="stCaptionContainer"],
+  .st-key-masthead [data-testid="stCaptionContainer"] p { color: var(--ww-ink); opacity: 1; }
+  .st-key-masthead h1 { font-size: 1.5rem; }
+  [class*="st-key-warmth"] strong { font-size: 1.25rem; }
+}

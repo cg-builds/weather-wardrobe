@@ -9,3 +9,61 @@ address = "localhost"
 maxUploadSize = 10
 # Do not ask for an email address in the terminal on first run.
 showEmailPrompt = false
+# Serves the static folder, so the typeface comes from this PC and never from a font service.
+enableStaticServing = true
+
+[client]
+# Only the settings menu in the top right; no Deploy button for a private home app.
+toolbarMode = "minimal"
+
+# Look: "warmth is type weight". One variable face, Roboto Flex, served from static/.
+# Bone paper, ink text, one foundry orange that owns the sidebar and marks warnings.
+# app.css carries the few rules the theme cannot express (the weight scale, the big range).
+[[theme.fontFaces]]
+family = "Roboto Flex"
+url = "app/static/RobotoFlex-latin.woff2"
+weight = "100 1000"
+
+[theme]
+base = "light"
+font = "'Roboto Flex', 'Segoe UI', sans-serif"
+headingFont = "'Roboto Flex', 'Segoe UI', sans-serif"
+baseFontSize = 16
+headingFontSizes = ["1.75rem", "1.5rem", "1.375rem", "1.125rem", "1rem", "0.875rem"]
+headingFontWeights = [850, 800, 760, 700, 650, 600]
+metricValueFontSize = "2.5rem"
+primaryColor = "#111111"
+backgroundColor = "#F6F6F4"
+secondaryBackgroundColor = "#EBEBE7"
+textColor = "#111111"
+linkColor = "#C2410C"
+borderColor = "#DCDCD6"
+baseRadius = "4px"
+buttonRadius = "4px"
+showSidebarBorder = false
+# Warnings (weather alerts and heads-ups) sit on a pale orange tint with ink text,
+# so the solid orange stays the sidebar's alone.
+yellowColor = "#C2410C"
+yellowBackgroundColor = "#FFE3D6"
+yellowTextColor = "#111111"
+# Information stays quiet: a warm grey step with ink text.
+blueColor = "#111111"
+blueBackgroundColor = "#EBEBE7"
+blueTextColor = "#111111"
+greenColor = "#2F6B34"
+greenBackgroundColor = "#E2EEDF"
+greenTextColor = "#1F4D23"
+redColor = "#B42318"
+redBackgroundColor = "#FBE3DF"
+redTextColor = "#8A1C12"
+chartCategoricalColors = ["#111111", "#FF5A1F"]
+
+[theme.sidebar]
+backgroundColor = "#FF5A1F"
+secondaryBackgroundColor = "#FFE3D6"
+textColor = "#111111"
+primaryColor = "#111111"
+linkColor = "#111111"
+borderColor = "#111111"
+codeTextColor = "#111111"
+codeBackgroundColor = "#FFE3D6"

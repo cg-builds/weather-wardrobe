@@ -1,0 +1,8 @@
+RobotoFlex-latin.woff2
+
+Roboto Flex, Latin subset, variable (weight 100 to 1000, width and optical size axes).
+Copyright The Roboto Flex Project Authors.
+Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org
+Source: Google Fonts, https://fonts.google.com/specimen/Roboto+Flex
+
+Served from this folder so the app never calls an outside font service.
