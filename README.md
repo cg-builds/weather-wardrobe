@@ -1,5 +1,7 @@
 # Weather Wardrobe
 
+**See it and try the demo:** [cg-builds.com/tools/weather-wardrobe](https://cg-builds.com/tools/weather-wardrobe/)
+
 A PC app that reads the whole day's weather and tells you what to wear.
 All AI runs locally through Ollama, so your wardrobe photos never leave your computer.
 
@@ -23,6 +25,10 @@ All AI runs locally through Ollama, so your wardrobe photos never leave your com
   ("Any light waterproof jacket").
 
 ## Demo
+
+<a href="docs/media/weather-wardrobe-reel.mp4"><img src="docs/media/weather-wardrobe-reel-cover.png" width="270" alt="Weather Wardrobe 30-second reel"></a>
+
+**30-second reel:** [docs/media/weather-wardrobe-reel.mp4](docs/media/weather-wardrobe-reel.mp4) (1080x1920, captions, no sound). The cursor, zoom and captions are added over the screenshots in `docs/img`.
 
 [![Weather Wardrobe explainer: a forecast with a big temperature swing, a photo read by the vision model, a layered outfit and a trip packing list](docs/media/weather-wardrobe-explainer-60s-preview.webp)](docs/media/weather-wardrobe-explainer-60s.mp4)
 
